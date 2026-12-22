@@ -1,13 +1,18 @@
 #!/bin/sh
-# Input is a transparent square master, output is a multi-size macOS icon.
+# At small pixel sizes the winged numeral replaces the full title.
 set -eu
 cd "$(dirname "$0")/../.."
 mkdir -p artifacts
-icons="$(mktemp -d "$PWD/artifacts/icons.XXXXXXXX")/Tank.iconset"
+icons="$(mktemp -d "$PWD/artifacts/icons.XXXXXXXX")/RedAlert2.iconset"
 mkdir -p "$icons"
+render_icon() {
+    pixels=$1
+    source=tools/macos/RedAlert2.png
+    if [ "$pixels" -le 32 ]; then source=tools/macos/RedAlert2-small.png; fi
+    sips -z "$pixels" "$pixels" "$source" --out "$icons/$2.png" >/dev/null
+}
 for points in 16 32 128 256 512; do
-    px=$((points * 2))
-    sips -z "$points" "$points" tools/macos/Tank.png --out "$icons/icon_${points}x${points}.png" >/dev/null
-    sips -z "$px" "$px" tools/macos/Tank.png --out "$icons/icon_${points}x${points}@2x.png" >/dev/null
+    render_icon "$points" "icon_${points}x${points}"
+    render_icon "$((points * 2))" "icon_${points}x${points}@2x"
 done
-iconutil -c icns -o artifacts/Tank.icns "$icons"
+iconutil -c icns -o artifacts/RedAlert2.icns "$icons"
