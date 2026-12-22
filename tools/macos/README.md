@@ -20,7 +20,7 @@ cargo +stable fetch --locked --target aarch64-apple-darwin
 (cd artifacts && shasum -a 256 -c RERA21-arm64.dmg.sha256)
 ```
 
-The script creates `artifacts/RERA21.app` and `artifacts/RERA21-arm64.dmg`. It verifies the main architecture, dynamic dependencies, signature and disk image. The packaging step uses an explicit file list and needs no game data. `Tank.png` is the original AI-generated icon master for this fork.
+The script creates `artifacts/RERA21.app` and `artifacts/RERA21-arm64.dmg`. It verifies the main architecture, dynamic dependencies, signature and disk image. The packaging step uses an explicit file list and needs no game data. `RedAlert2.png` is the master for this fork’s AI-generated rendition of the classic Red Alert 2 title. At 16 and 32 pixels, the icon uses the larger winged numeral from `RedAlert2-small.png`. This is an unofficial build.
 
 ## 中文说明
 

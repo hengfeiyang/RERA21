@@ -4,11 +4,11 @@
 <dict>
     <key>CFBundleName</key><string>RERA21</string>
     <key>CFBundleDisplayName</key><string>RERA21</string>
-    <key>CFBundleIconFile</key><string>Tank.icns</string>
+    <key>CFBundleIconFile</key><string>RedAlert2.icns</string>
     <key>CFBundleExecutable</key><string>RERA21</string>
     <key>CFBundleIdentifier</key><string>io.github.hengfeiyang.rera21</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleVersion</key><string>4</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.strategy-games</string>

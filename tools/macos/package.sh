@@ -19,7 +19,7 @@ mkdir -p "$out/Resources" "$out/MacOS"
 # symlinks, preferences, save files or a previous application into the image.
 install -m 644 tools/macos/Info.plist "$out/Info.plist"
 plutil -lint "$out/Info.plist"
-install -m 644 artifacts/Tank.icns "$out/Resources/Tank.icns"
+install -m 644 artifacts/RedAlert2.icns "$out/Resources/RedAlert2.icns"
 install -m 644 LICENSE "$out/Resources/LICENSE.txt"
 git rev-parse HEAD > "$out/Resources/revision.txt"
 cargo +stable metadata --locked --offline --filter-platform "$target" --format-version 1 > "$work/metadata.json"
