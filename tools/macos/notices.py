@@ -7,7 +7,7 @@ import sys
 metadata = json.load(sys.stdin)
 packages = {p["id"]: p for p in metadata["packages"]}
 nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
-queue = [i for i, p in packages.items() if p["name"] == "rera21-desktop"]
+queue = [i for i, p in packages.items() if p["name"] in ("rera21-desktop", "rera21-asset-tool")]
 seen = set()
 while queue:
     key = queue.pop()

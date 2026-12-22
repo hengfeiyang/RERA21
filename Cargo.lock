@@ -1855,6 +1855,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "rera21-asset-tool"
+version = "0.0.1"
+dependencies = [
+ "rera21-assets",
+ "zip",
+]
+
+[[package]]
 name = "rera21-assets"
 version = "0.0.1"
 dependencies = [
