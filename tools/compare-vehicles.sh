@@ -1,11 +1,11 @@
 #!/bin/sh
 # Compare releases using the same workload and alternating run order.
-# Usage after cargo fetch --locked: ./tools/compare-vehicles.sh <base_commit> [rounds]
+# Usage after cargo fetch --locked: ./tools/compare-vehicles.sh [base_commit] [rounds]
 set -eu
 cd "$(dirname "$0")/.."
-base="$(git rev-parse --verify "${1:?usage: compare-vehicles.sh <base_commit> [rounds]}^{commit}")"
+base="$(git rev-parse --verify "${1:-8d8c40bf0ef42ab464567d71e3df3068cbbdca33}^{commit}")"
 rounds="${2:-3}"
-case "$rounds" in ''|0*|*[!0-9]*) echo "Expected a positive round count" >&2; exit 2;; esac
+case "$rounds" in ''|0|*[!0-9]*) echo "Expected a positive round count" >&2; exit 2;; esac
 mkdir -p .local
 run="$(mktemp -d "$PWD/.local/vehicles.XXXXXXXX")"
 mkdir "$run/base"
