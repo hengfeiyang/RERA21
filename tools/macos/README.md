@@ -9,7 +9,7 @@ Open `RERA21-arm64.dmg` and drag `RERA21.app` to Applications. Eject the disk im
 Game files are separate from the MIT-licensed engine. Use files you own or have permission to use. If the launcher cannot find valid data, it offers two choices. Hold Option at launch to open this dialog again.
 
 1. **Choose Folder or File** accepts a folder, any MIX file inside it, or a ZIP. Keep `ra2.mix`, `language.mix` and `multi.mix` in one folder. Local directories are used in place.
-2. **Download from URL** accepts a trusted HTTPS link to a ZIP. The launcher never contacts a server automatically. The optional RA2WEB button opens the game's home page in your browser. There is no bundled game download URL.
+2. **Download from URL** accepts a trusted HTTPS link to a ZIP. The launcher never contacts a server automatically. There is no bundled game download URL.
 
 ZIPs may be stored or deflated. Both the archive and the three extracted files together are limited to 1 GiB each. Only those three files are installed in a fresh folder under `~/Library/Application Support/RERA21/Packs`. The launcher checks their MIX indexes before remembering the folder. It never saves the URL or overwrites an existing pack.
 
@@ -37,7 +37,7 @@ The script creates `artifacts/RERA21.app` and `artifacts/RERA21-arm64.dmg`. It v
 MIT 许可覆盖引擎代码，游戏资源由玩家另行提供。找不到有效资源时会出现两个选项。按住 Option 启动也可以重新选择。
 
 1. **选择本地目录或文件**。可以选游戏目录、里面的任意 MIX 文件，或 ZIP 包。请将 `ra2.mix`、`language.mix` 和 `multi.mix` 放在同一目录。选择已有目录时直接读取原文件。
-2. **从网上下载**。粘贴你有权使用的 HTTPS ZIP 直链。应用不保存地址，也不会自动联网。「打开 RA2WEB」会在浏览器中访问游戏首页。应用未内置原版游戏资源下载地址。
+2. **从网上下载**。粘贴你有权使用的 HTTPS ZIP 直链。应用不保存地址，也不会自动联网。应用未内置原版游戏资源下载地址。
 
 ZIP 支持存储和 Deflate 压缩。压缩包和解压后的三个文件总量各自不能超过 1 GiB。程序只将三个所需文件导入 `~/Library/Application Support/RERA21/Packs` 下的新目录，检查 MIX 索引成功后才记住目录，不覆盖已有资源。
 
