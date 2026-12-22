@@ -1,5 +1,7 @@
 # RERA21 · 开源 Rust RTS 引擎（红警2 / 尤里的复仇）
 
+**Apple Silicon 分支** · [构建和安装 macOS 客户端](tools/macos/README.md) · [300 辆坦克寻路压测](docs/vehicle-routes.md)
+
 <img width="536" alt="RERA21 开源即时战略游戏引擎" src="https://github.com/user-attachments/assets/c200bcb8-9281-4db8-915a-97fcc2419bee">
 
 [![加入 WannaFire Discord 社区](https://img.shields.io/badge/Discord-WannaFire-5865F2?logo=discord&logoColor=white)](https://discord.gg/FXsCHWu8x8)

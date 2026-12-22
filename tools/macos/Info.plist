@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>RERA21</string>
+    <key>CFBundleDisplayName</key><string>RERA21</string>
+    <key>CFBundleIconFile</key><string>Tank.icns</string>
+    <key>CFBundleExecutable</key><string>RERA21</string>
+    <key>CFBundleIdentifier</key><string>io.github.hengfeiyang.rera21</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.strategy-games</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>RERA21 engine © 2026 RA2WEB · MIT</string>
+</dict>
+</plist>

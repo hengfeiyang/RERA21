@@ -1,5 +1,7 @@
 # RERA21 · Rust RTS engine for Red Alert 2 and Yuri’s Revenge
 
+**Apple Silicon fork** · [Build and install the macOS app](tools/macos/README.md) · [300-tank benchmark](docs/vehicle-routes.md)
+
 <img width="536" alt="RERA21 · Open-source real-time strategy engine" src="https://github.com/user-attachments/assets/c200bcb8-9281-4db8-915a-97fcc2419bee">
 
 [![Join WannaFire on Discord](https://img.shields.io/badge/Discord-WannaFire-5865F2?logo=discord&logoColor=white)](https://discord.gg/FXsCHWu8x8)
