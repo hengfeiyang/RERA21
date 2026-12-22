@@ -138,19 +138,13 @@ static NSString *chooseOnline(void) {
     input.lineBreakMode = NSLineBreakByTruncatingMiddle;
     for (;;) {
         NSAlert *ask = dialog(text(@"从网上下载资源包", @"Download game data"),
-            text(@"粘贴你有权使用的 ZIP 直链（HTTPS，最大 1 GiB）。地址不会保存。打开 RA2WEB 会在浏览器中访问游戏首页。",
-                 @"Enter a trusted HTTPS link to a ZIP you have permission to use (up to 1 GiB). The URL is not saved. RA2WEB opens in your browser."));
+            text(@"粘贴你有权使用的 ZIP 直链（HTTPS，最大 1 GiB）。地址不会保存。",
+                 @"Enter a trusted HTTPS link to a ZIP you have permission to use (up to 1 GiB). The URL is not saved."));
         ask.accessoryView = input;
         ask.window.initialFirstResponder = input;
         [ask addButtonWithTitle:text(@"下载", @"Download")];
-        [ask addButtonWithTitle:text(@"打开 RA2WEB", @"Open RA2WEB")];
         [ask addButtonWithTitle:text(@"返回", @"Back")].keyEquivalent = @"\e";
-        NSModalResponse action = [ask runModal];
-        if (action == NSAlertSecondButtonReturn) {
-            [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://game.ra2web.com/"]];
-            continue;
-        }
-        if (action != NSAlertFirstButtonReturn) return nil;
+        if ([ask runModal] != NSAlertFirstButtonReturn) return nil;
         NSString *raw = [input.stringValue stringByTrimmingCharactersInSet:
                          NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSURL *url = [NSURL URLWithString:raw];
