@@ -120,8 +120,11 @@ impl Store {
         if crc32fast::hash(&meta) != field(24) {
             return Err(BAD.into());
         }
-        let header: Header = serde_json::from_slice(&meta).map_err(|_| BAD)?;
+        let mut header: Header = serde_json::from_slice(&meta).map_err(|_| BAD)?;
         header.validate(&self.profile)?;
+        header.speed = header
+            .speed
+            .clamp(crate::config::MIN_SPEED, crate::config::MAX_SPEED);
         Ok(Source {
             file,
             length,
@@ -364,6 +367,20 @@ mod tests {
         store.delete(&a).unwrap();
         assert_eq!(store.list().unwrap()[0].id, b);
         assert!(store.read(&a).is_err());
+    }
+
+    #[test]
+    fn legacy_speed_is_clamped_only_after_validating_the_original_header() {
+        let dir = Directory::new();
+        let store = dir.store("yuri");
+        let (mut header, body) = fixture();
+        for (saved, restored) in [(0, 1), (1, 1), (4, 4), (6, 6), (7, 6), (8, 6), (9, 6)] {
+            header.speed = saved;
+            let id = store.write(&header, &body, None).unwrap();
+            assert_eq!(store.read(&id).unwrap().header.speed, restored);
+        }
+        header.speed = 10;
+        assert!(store.write(&header, &body, None).is_err());
     }
 
     #[test]

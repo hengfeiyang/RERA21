@@ -430,7 +430,10 @@ impl Panel {
             );
             c.outline(SLIDER_X0, track_y, SLIDER_TRACK_W, SLIDER_H, BORDER);
             let (value, t) = match i {
-                0 => (cfg.speed, cfg.speed as f32 / super::MAX_SPEED as f32),
+                0 => (
+                    cfg.speed,
+                    slider_position(cfg.speed, super::MIN_SPEED, super::MAX_SPEED),
+                ),
                 1 => (
                     cfg.setup.credits,
                     slider_position(
@@ -457,7 +460,7 @@ impl Panel {
                 c.rect(gx - 5, cy - 6, 10, 12, YELLOW);
                 c.outline(gx - 5, cy - 6, 10, 12, BORDER);
             }
-            let label = if i == 0 { crate::config::speed_label(value) } else { value.to_string() };
+            let label = value.to_string();
             let vw = (SLIDER_VALUE_X1 - SLIDER_VALUE_X0)
                 .max(super::font::line_width(&label, VALUE_SIZE) + 2);
             c.rect(SLIDER_VALUE_X0, track_y, vw, SLIDER_H, VALUE_BG);
@@ -917,7 +920,7 @@ fn slider_value(x: i32, min: u32, max: u32, increment: u32) -> u32 {
 fn apply_slider(cfg: &mut Config, mp: &MpDialog, kind: SliderKind, x: i32) {
     match kind {
         SliderKind::Speed => {
-            cfg.speed = slider_value(x, 0, super::MAX_SPEED, 1);
+            cfg.speed = slider_value(x, super::MIN_SPEED, super::MAX_SPEED, 1);
         }
         SliderKind::Credits => {
             cfg.setup.credits = slider_value(x, mp.min_money, mp.max_money, mp.money_increment);
@@ -1411,10 +1414,10 @@ mod tests {
         restored.setup.unit_count = 299;
         restored.setup.credits = 8_000;
         restored.setup.seed = Some(17);
-        restored.speed = 7;
+        restored.speed = 5;
         reopened.prepare(&mut restored, &[]);
         assert_eq!((restored.setup.unit_count, restored.setup.credits), (299, 8_000));
-        assert_eq!((restored.setup.seed, restored.speed), (Some(17), 7));
+        assert_eq!((restored.setup.seed, restored.speed), (Some(17), 5));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1456,16 +1459,16 @@ mod tests {
         assert!(panel.pointer("down", cx + 2, cy + 2, &mut cfg, 2));
         assert!(!cfg.setup.flags[4]);
 
-        // Click left end of speed track → 0; drag to right → 9; release past edge keeps max.
+        // Click left end of speed track → 1; drag to right → 6; release past edge keeps max.
         assert!(panel.pointer("down", SLIDER_X0, SLIDER_YS[0], &mut cfg, 2));
-        assert_eq!(cfg.speed, 0);
+        assert_eq!(cfg.speed, 1);
         assert!(panel.pointer("move", SLIDER_X1, SLIDER_YS[0], &mut cfg, 2));
-        assert_eq!(cfg.speed, 9);
+        assert_eq!(cfg.speed, 6);
         assert!(panel.pointer("move", SLIDER_X1 + 40, SLIDER_YS[0] - 80, &mut cfg, 2));
-        assert_eq!(cfg.speed, 9);
+        assert_eq!(cfg.speed, 6);
         assert!(panel.pointer("up", SLIDER_X1 + 40, SLIDER_YS[0] - 80, &mut cfg, 2));
         assert!(panel.drag.is_none());
-        assert_eq!(cfg.speed, 9);
+        assert_eq!(cfg.speed, 6);
 
         // Inclusive ends: click SLIDER_X0 / SLIDER_X1 directly for min / max credits.
         assert!(panel.pointer("down", SLIDER_X0, SLIDER_YS[1], &mut cfg, 2));

@@ -1,6 +1,7 @@
 //! Single-player simulation deadlines. A paint, a simulation step and an
 //! operating-system wakeup are independent events. Network turns stay external.
-use crate::config::{DEFAULT_SPEED, MAX_SPEED, SPEED_SIX_HZ};
+use crate::config::{DEFAULT_SPEED, MAX_SPEED, MIN_SPEED};
+use rera21_match::clock::playback_hz;
 use std::time::{Duration, Instant};
 
 const QUANTUM: Duration = Duration::from_millis(16);
@@ -45,40 +46,20 @@ impl MatchTime {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Rate {
-    Buckets(u32),
-    Free,
-    PerSecond(u32),
-}
-
-fn rate(level: u32) -> Rate {
-    match level {
-        0..=5 => Rate::Buckets(6 - level),
-        6 => Rate::PerSecond(SPEED_SIX_HZ),
-        7 => Rate::PerSecond(120),
-        8 => Rate::PerSecond(300),
-        _ => Rate::Free,
-    }
-}
-
+/// Count billionths of a step. Repeated polls, renders and input events at
+/// the same instant cannot create additional work or change the step phase.
 pub(super) struct LocalPace {
     level: u32,
-    origin: Instant,
     last: Option<Instant>,
-    // Only the extended rates bank work. Units are billionths of a step.
     credit: u128,
-    frozen: f64,
 }
 
 impl Default for LocalPace {
     fn default() -> Self {
         Self {
             level: DEFAULT_SPEED,
-            origin: Instant::now(),
             last: None,
             credit: 0,
-            frozen: 0.0,
         }
     }
 }
@@ -87,24 +68,13 @@ impl LocalPace {
     pub(super) fn reset(&mut self) {
         self.last = None;
         self.credit = 0;
-        self.frozen = 0.0;
     }
 
-    pub(super) fn free_running(&self) -> bool {
-        rate(self.level) == Rate::Free
-    }
-
-    /// Present each turn near the normal surface rate. Slow gears allow extra
-    /// paints for input. Fast forwarding and free run pace the surface separately.
+    /// Pair turns with paints only when a turn lasts one to two frames.
+    /// Slow speeds still allow extra frames for input and interpolation.
     pub(super) fn presentation_period(&self, frame: Duration) -> Option<Duration> {
-        match rate(self.level) {
-            Rate::Buckets(n) => {
-                let period = QUANTUM * n;
-                (frame..frame * 2).contains(&period).then_some(period)
-            }
-            Rate::PerSecond(hz) if hz <= SPEED_SIX_HZ => Some(Duration::from_secs(1) / hz),
-            _ => None,
-        }
+        let period = Duration::from_secs(1) / playback_hz(self.level);
+        (frame..frame * 2).contains(&period).then_some(period)
     }
 
     pub(super) fn speed(&self) -> u32 {
@@ -112,85 +82,46 @@ impl LocalPace {
     }
 
     pub(super) fn set_local_speed(&mut self, level: u32) {
-        self.change_at(level.min(MAX_SPEED), Instant::now());
+        self.change_at(level, Instant::now());
     }
 
     fn change_at(&mut self, level: u32, now: Instant) {
-        if self.level == level {
-            return;
-        }
-        self.account(now);
-        self.level = level;
-        if self.last.is_some() {
-            self.last = Some(now);
+        let level = level.clamp(MIN_SPEED, MAX_SPEED);
+        if self.level != level {
+            // Time up to the click still belongs to the previous gear.
+            self.account(now);
+            self.level = level;
         }
     }
 
     pub(super) fn suspend(&mut self, now: Instant) {
-        if self.last.is_some() {
-            self.frozen = self.fraction(now);
-            self.account(now);
-            self.last = None;
-        }
+        self.account(now);
+        self.last = None;
+    }
+
+    fn earned(&self, now: Instant) -> u128 {
+        self.last.map_or(0, |last| {
+            now.saturating_duration_since(last).as_nanos() * u128::from(playback_hz(self.level))
+        })
     }
 
     fn account(&mut self, now: Instant) {
-        if let (Some(last), Rate::PerSecond(hz)) = (self.last, rate(self.level)) {
-            self.credit += now.saturating_duration_since(last).as_nanos() * u128::from(hz);
+        if self.last.is_some() {
+            self.credit += self.earned(now);
             self.last = Some(now);
         }
     }
 
-    fn boundary(&self, last: Instant, buckets: u32) -> Instant {
-        let phase = last.saturating_duration_since(self.origin).as_nanos() % QUANTUM.as_nanos();
-        last + QUANTUM * buckets - Duration::from_nanos(phase as u64)
-    }
-
-    /// Reserve at most one dispatch. A full dispatch leaves outstanding
-    /// credit available to the next poll, including after a speed change.
+    /// Dispatch bounded batches so input and presentation can interrupt catch-up.
     pub(super) fn poll(&mut self, now: Instant, batch: u32) -> (u32, Instant) {
         debug_assert_ne!(batch, 0);
-        self.account(now);
-        let current = rate(self.level);
-        if self.credit >= UNIT {
-            let due = (self.credit / UNIT).min(u128::from(batch)) as u32;
-            self.credit -= u128::from(due) * UNIT;
-            self.last = Some(now);
-            // Entering free run satisfies outstanding timed work as part of
-            // the normal batch, including a short final remainder.
-            let steps = if current == Rate::Free { batch } else { due };
-            return (steps, self.next(now));
-        }
-        let steps = match current {
-            Rate::Free => batch,
-            Rate::Buckets(n) => {
-                if let Some(last) = self.last {
-                    let deadline = self.boundary(last, n);
-                    if now < deadline {
-                        return (0, deadline);
-                    }
-                }
-                // Start a fresh interval from the actual step's coarse time.
-                // An overrun does not grant several turns at this instant.
-                1
-            }
-            Rate::PerSecond(_) => 0,
-        };
+        self.credit += self.earned(now);
         self.last = Some(now);
-        (steps, self.next(now))
-    }
-
-    fn next(&self, now: Instant) -> Instant {
-        if self.credit >= UNIT {
-            return now;
-        }
-        match rate(self.level) {
-            Rate::Buckets(n) => self.boundary(now, n),
-            Rate::Free => now,
-            Rate::PerSecond(hz) => {
-                now + Duration::from_nanos((UNIT - self.credit).div_ceil(u128::from(hz)) as u64)
-            }
-        }
+        let due = (self.credit / UNIT).min(u128::from(batch)) as u32;
+        self.credit -= u128::from(due) * UNIT;
+        let remaining = UNIT.saturating_sub(self.credit);
+        let nanos = remaining.div_ceil(u128::from(playback_hz(self.level)));
+        (due, now + Duration::from_nanos(nanos as u64))
     }
 
     pub(super) fn alpha(&self) -> f64 {
@@ -198,23 +129,7 @@ impl LocalPace {
     }
 
     fn fraction(&self, now: Instant) -> f64 {
-        let Some(last) = self.last else {
-            return self.frozen;
-        };
-        if self.credit >= UNIT && rate(self.level) != Rate::Free {
-            return 1.0;
-        }
-        let elapsed = now.saturating_duration_since(last);
-        match rate(self.level) {
-            Rate::Free => 0.0,
-            Rate::Buckets(n) => {
-                (elapsed.as_secs_f64() / (self.boundary(last, n) - last).as_secs_f64()).min(1.0)
-            }
-            Rate::PerSecond(hz) => {
-                let amount = self.credit + elapsed.as_nanos() * u128::from(hz);
-                amount.min(UNIT) as f64 / UNIT as f64
-            }
-        }
+        (self.credit + self.earned(now)).min(UNIT) as f64 / UNIT as f64
     }
 }
 
@@ -226,12 +141,18 @@ mod tests {
     fn elapsed_clock_counts_whole_intervals_across_redraws_and_speed_changes() {
         let mut time = MatchTime::default();
         let mut pace = LocalPace::default();
-        let start = pace.origin;
+        let start = Instant::now();
         for ms in 0..=1920 {
             let now = start + Duration::from_millis(ms);
-            if ms == 200 { pace.change_at(5, now); }
-            if ms == 900 { pace.change_at(6, now); }
-            if ms == 1200 { pace.change_at(9, now); }
+            if ms == 200 {
+                pace.change_at(5, now);
+            }
+            if ms == 900 {
+                pace.change_at(6, now);
+            }
+            if ms == 1200 {
+                pace.change_at(1, now);
+            }
             let _ = pace.poll(now, 1);
             assert_eq!(time.sample(now, true), (ms / 960) as u32);
         }
@@ -259,73 +180,71 @@ mod tests {
     fn presentation_tracks_single_frame_intervals_across_speed_changes() {
         let mut clock = LocalPace::default();
         let frame = Duration::from_millis(15);
-        for level in 0..=9 {
+        for level in MIN_SPEED..=MAX_SPEED {
             clock.set_local_speed(level);
             let expected = match level {
-                5 => Some(QUANTUM),
-                6 => Some(Duration::from_micros(12_500)),
+                5 => Some(Duration::from_secs(1) / 45),
+                6 => Some(Duration::from_secs(1) / 60),
                 _ => None,
             };
-            assert_eq!(clock.free_running(), level == 9);
             assert_eq!(clock.presentation_period(frame), expected);
         }
-        clock.set_local_speed(4);
-        assert_eq!(clock.presentation_period(QUANTUM), None);
-        assert_eq!(clock.presentation_period(QUANTUM * 2), Some(QUANTUM * 2));
-        assert_eq!(clock.presentation_period(QUANTUM * 3), None);
     }
 
     #[test]
-    fn all_slow_gears_wait_for_whole_clock_buckets() {
-        for level in 0..=5 {
-            let mut c = LocalPace::default();
-            let t = c.origin;
-            c.change_at(level, t);
-            let interval = QUANTUM * (6 - level);
-            let mut at = t + Duration::from_millis(11);
-            for turn in 1..=100 {
-                let due = t + interval * turn;
-                assert_eq!(c.poll(at, 8), (1, due));
-                assert_eq!(c.poll(due - Duration::from_nanos(1), 8), (0, due));
-                at = due + Duration::from_millis(1);
+    fn six_gears_are_monotonic_and_independent_of_poll_frequency() {
+        for (level, hz) in [(1, 12), (2, 15), (3, 20), (4, 30), (5, 45), (6, 60)] {
+            for polls in [24, 60, 144, 2_000] {
+                let mut clock = LocalPace::default();
+                let start = Instant::now();
+                clock.change_at(level, start);
+                let mut steps = 0;
+                for i in 0..=polls {
+                    let now = start + Duration::from_secs(1) * i / polls;
+                    let (count, deadline) = clock.poll(now, 8);
+                    steps += count;
+                    assert!(deadline > now);
+                    assert_eq!(clock.poll(now, 8), (0, deadline));
+                }
+                assert_eq!(steps, hz);
             }
-            let late = at + Duration::from_secs(4);
-            assert_eq!(c.poll(late, 8).0, 1);
-            assert_eq!(c.poll(late, 8).0, 0);
         }
     }
 
     #[test]
-    fn free_run_depends_on_work_and_never_on_paint_count() {
+    fn late_wake_preserves_the_render_phase_inside_a_timed_turn() {
         let mut c = LocalPace::default();
-        let t = c.origin;
-        c.change_at(MAX_SPEED, t);
-        for batch in [1, 8, 4, 1, 1, 8] {
-            assert_eq!(c.poll(t, batch), (batch, t));
-        }
+        let start = Instant::now();
+        c.change_at(3, start);
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(c.poll(start, 1), (0, at(50)));
+        assert_eq!(c.fraction(at(25)), 0.5);
+        assert_eq!(c.poll(at(60), 1), (1, at(100)));
+        assert_eq!(c.fraction(at(60)), 0.2);
+        assert_eq!(c.fraction(at(75)), 0.5);
+        assert_eq!(c.fraction(at(108)), 1.0);
     }
 
     #[test]
-    fn free_run_consumes_earned_work_without_shortening_a_batch_or_changing_pose() {
+    fn changing_gears_mid_step_preserves_the_fraction_and_deadline() {
         let mut c = LocalPace::default();
-        let start = c.origin;
-        c.change_at(8, start);
-        assert_eq!(c.poll(start, 8).0, 0);
-        let switch = start + Duration::from_millis(45); // 13.5 earned steps
-        c.change_at(MAX_SPEED, switch);
-        assert_eq!(c.poll(switch, 8), (8, switch));
-        assert_eq!(c.fraction(switch), 0.0);
-        assert_eq!(c.poll(switch, 8), (8, switch));
-        c.change_at(7, switch);
-        assert_eq!(c.fraction(switch), 0.5);
-        assert_eq!(c.poll(switch + Duration::from_millis(5), 8).0, 1);
+        let start = Instant::now();
+        c.poll(start, 8);
+        let switch = start + Duration::from_millis(25);
+        c.change_at(6, switch);
+        assert_eq!(c.fraction(switch), 0.75);
+        let (count, deadline) = c.poll(switch, 8);
+        assert_eq!(count, 0);
+        assert_eq!(deadline - switch, Duration::from_nanos(4_166_667));
+        assert_eq!(c.poll(deadline - Duration::from_nanos(1), 8).0, 0);
+        assert_eq!(c.poll(deadline, 8).0, 1);
     }
 
     #[test]
-    fn extended_rates_keep_every_step_through_late_wakes() {
-        for (level, hz) in [(6, 80), (7, 120), (8, 300)] {
+    fn all_gears_keep_every_step_through_late_wakes() {
+        for (level, hz) in [(1, 12), (2, 15), (3, 20), (4, 30), (5, 45), (6, 60)] {
             let mut c = LocalPace::default();
-            let t = c.origin;
+            let t = Instant::now();
             c.change_at(level, t);
             let mut sum = 0;
             for n in [0, 1, 8, 21, 119, 998, 999, 1000, 2001, 3037, 9000] {
@@ -344,39 +263,20 @@ mod tests {
     }
 
     #[test]
-    fn fixed_six_and_unlimited_do_not_share_elapsed_time() {
-        let mut c = LocalPace::default();
-        let t = c.origin;
-        let interval = Duration::from_micros(12_500);
-        assert_eq!(c.poll(t, 8), (0, t + interval));
-        for turn in 1..=800 {
-            let at = t + interval * turn;
-            assert_eq!(c.poll(at - Duration::from_nanos(1), 8), (0, at));
-            assert_eq!(c.poll(at, 8), (1, at + interval));
-        }
-        c.change_at(9, t + interval * 800);
-        let back = t + Duration::from_secs(15);
-        assert_eq!(c.poll(back, 8), (8, back));
-        c.change_at(6, back);
-        assert_eq!(c.poll(back, 8), (0, back + interval));
-        assert_eq!(c.poll(back + interval, 8), (1, back + interval * 2));
-    }
-
-    #[test]
     fn change_speed_and_pause_keep_earned_time_only() {
         let mut c = LocalPace::default();
-        let t = c.origin;
-        c.change_at(8, t);
+        let t = Instant::now();
+        c.change_at(6, t);
         c.poll(t, 8);
-        c.suspend(t + Duration::from_millis(75));
+        c.suspend(t + Duration::from_millis(375)); // 22.5 steps
         let resume = t + Duration::from_secs(22);
-        c.change_at(7, resume);
+        c.change_at(1, resume);
         assert_eq!(c.poll(resume, 8), (8, resume));
         assert_eq!(c.poll(resume, 8), (8, resume));
         assert_eq!(c.poll(resume, 8).0, 6);
         assert_eq!(c.fraction(resume), 0.5);
-        c.change_at(8, resume + Duration::from_millis(5));
-        assert_eq!(c.poll(resume + Duration::from_millis(8), 8).0, 2);
+        c.change_at(3, resume + Duration::from_millis(25));
+        assert_eq!(c.poll(resume + Duration::from_millis(85), 8).0, 2);
         c.reset();
         assert_eq!(c.poll(resume + Duration::from_secs(10), 8).0, 0);
     }

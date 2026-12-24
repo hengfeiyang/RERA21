@@ -53,7 +53,7 @@ const TILE_HALF_H: i32 = 15;
 const EDGE_SPEED: f64 = 0.55;
 const CAM_KEY_STEP: i32 = 48;
 const MAX_STEP_BATCH: u32 = 8;
-use crate::config::MAX_SPEED;
+use crate::config::{MAX_SPEED, MIN_SPEED};
 pub(crate) const BAR_Y0: i32 = 928;
 
 /// Where the active left-button gesture began (blocks cross-HUD misfires).
@@ -619,16 +619,6 @@ impl Game {
         self.clock.presentation_period(frame).filter(|_| self.running())
     }
 
-    pub(crate) fn free_running(&self) -> bool {
-        self.clock.free_running() && self.running()
-    }
-
-    // A new order needs a simulation step before the surface can show its
-    // new endpoint. It does not move the normal presentation deadline.
-    pub(crate) fn order_needs_step(&self) -> bool {
-        self.pending_order_tick == Some(self.tick()) && self.free_running()
-    }
-
     pub(crate) fn order_needs_paint(&self) -> bool {
         self.pending_order_tick.is_some() && self.step_budget() == 0 && self.running()
     }
@@ -641,7 +631,7 @@ impl Game {
 
     /// Wake at the earlier of a simulation deadline and a render deadline.
     /// Dispatch backlogs in bounded slices so platform input can interleave.
-    pub(crate) fn pump_clock(&mut self, now: Instant, paint: Instant, shown_tick: u32) -> Option<Instant> {
+    pub(crate) fn pump_clock(&mut self, now: Instant) -> Option<Instant> {
         if !self.running() {
             self.suspend_clock(now);
             return None;
@@ -651,16 +641,7 @@ impl Game {
             // Leave any remaining time on the clock until the next paint.
             return None;
         }
-        // A late wake after a long present must still advance the game.
-        // If the current scene is already newer than the last presentation,
-        // give it to the surface before starting another free-running turn.
-        let free = self.clock.free_running();
-        if free && now >= paint && self.tick() != shown_tick && !self.order_needs_step() {
-            return None;
-        }
-        // In uncapped play a complete turn includes a scene update. Timed
-        // gears may still dispatch multiple steps to pay down their credit.
-        let (steps, next) = self.clock.poll(now, turn_budget(free, batch));
+        let (steps, next) = self.clock.poll(now, batch);
         if steps > 0 {
             self.run_steps(steps);
         }
@@ -1293,7 +1274,7 @@ impl Game {
 
     fn adjust_speed(&mut self, delta: i32) {
         let cur = self.clock.speed() as i32;
-        let next = (cur + delta).clamp(0, MAX_SPEED as i32) as u32;
+        let next = (cur + delta).clamp(MIN_SPEED as i32, MAX_SPEED as i32) as u32;
         self.clock.set_local_speed(next);
         self.cfg.speed = next;
     }
@@ -2417,10 +2398,6 @@ fn opening_unit(state: &BattleResponse) -> Option<&UnitDto> {
     units.iter().find(|u| u.side == 0 && u.hp > 0 && !u.sortie)
 }
 
-fn turn_budget(free: bool, available: u32) -> u32 {
-    if free { available.min(1) } else { available }
-}
-
 // Keep normal surface deadlines for all speeds. If a late frame would
 // miss the entire line, present its last visible step before advancing.
 fn steps_before_feedback(age: u32) -> u32 {
@@ -2486,18 +2463,15 @@ mod tests {
     }
 
     #[test]
-    fn uncapped_turns_return_to_the_scene_before_the_next_step() {
+    fn fastest_speed_waits_for_the_next_tick() {
         let mut clock = LocalPace::default();
-        assert!(!clock.free_running());
-        clock.set_local_speed(crate::config::MAX_SPEED);
-        assert!(clock.free_running());
+        clock.set_local_speed(MAX_SPEED);
         let now = Instant::now();
-        for _ in 0..100 {
-            let (count, next) = clock.poll(now, turn_budget(true, MAX_STEP_BATCH));
-            assert_eq!((count, next), (1, now));
-        }
-        assert_eq!(turn_budget(true, 0), 0);
-        assert_eq!(turn_budget(false, MAX_STEP_BATCH), MAX_STEP_BATCH);
+        let (count, next) = clock.poll(now, MAX_STEP_BATCH);
+        assert_eq!(count, 0);
+        assert!(next > now);
+        assert_eq!(clock.poll(now, MAX_STEP_BATCH), (0, next));
+        assert_eq!(clock.poll(next, MAX_STEP_BATCH).0, 1);
     }
 
     #[test]
@@ -2553,32 +2527,23 @@ mod tests {
 
     #[test]
     fn pending_order_gets_a_frame_even_during_catch_up() {
-        for free in [false, true] {
-            let mut age = 0;
-            loop {
-                let batch = turn_budget(free, steps_before_feedback(age));
-                if batch == 0 {
-                    break;
-                }
-                age += batch;
-                if age == 1 {
-                    assert!(steps_before_feedback(age) > 0);
-                }
-                assert!(age < target_lines::SHOW_TICKS);
-            }
-            assert_eq!(age, target_lines::SHOW_TICKS - 1);
-            assert_eq!(steps_before_feedback(age - 2), 2);
+        let mut age = 0;
+        while steps_before_feedback(age) != 0 {
+            age += steps_before_feedback(age);
+            assert!(age < target_lines::SHOW_TICKS);
         }
+        assert_eq!(age, target_lines::SHOW_TICKS - 1);
+        assert_eq!(steps_before_feedback(age - 2), 2);
     }
 
     #[test]
     fn feedback_frame_leaves_the_simulation_debt_intact() {
         use std::time::Duration;
         let mut clock = LocalPace::default();
-        clock.set_local_speed(8);
+        clock.set_local_speed(MAX_SPEED);
         let start = Instant::now();
         assert_eq!(clock.poll(start, MAX_STEP_BATCH).0, 0);
-        let overdue = start + Duration::from_millis(260);
+        let overdue = start + Duration::from_millis(1300);
         let mut steps = 0;
         loop {
             let batch = steps_before_feedback(steps);
@@ -2591,7 +2556,7 @@ mod tests {
             steps += n;
         }
         assert_eq!(steps, target_lines::SHOW_TICKS - 1);
-        let after_paint = overdue + Duration::from_millis(10);
+        let after_paint = overdue + Duration::from_millis(50);
         loop {
             let (n, next) = clock.poll(after_paint, MAX_STEP_BATCH);
             steps += n;
@@ -2701,13 +2666,13 @@ mod tests {
     }
 
     #[test]
-    fn local_speed_max_is_nine() {
-        assert_eq!(MAX_SPEED, 9);
+    fn local_speed_clamps_both_ends() {
         let mut clock = LocalPace::default();
+        assert_eq!(clock.speed(), 4);
+        clock.set_local_speed(0);
+        assert_eq!(clock.speed(), 1);
         clock.set_local_speed(9);
-        assert_eq!(clock.speed(), 9);
-        clock.set_local_speed(MAX_SPEED + 1);
-        assert_eq!(clock.speed(), 9);
+        assert_eq!(clock.speed(), 6);
     }
 
     #[test]

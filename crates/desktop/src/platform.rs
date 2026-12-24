@@ -496,7 +496,7 @@ impl App {
         let flow = if urgent || wake <= end {
             ControlFlow::Poll
         } else {
-            let playing = advance && self.game.running() && !self.game.free_running();
+            let playing = advance && self.game.running();
             ControlFlow::WaitUntil(timer_wake(end, wake, playing))
         };
         // A wake can straddle the next step. When the surface already has
@@ -507,23 +507,11 @@ impl App {
     }
 
     fn pump(&mut self, now: Instant) -> Option<Instant> {
-        if self.game.free_running() {
-            let before = self.game.tick();
-            let next = self.game.pump_clock(now, self.next_paint, self.shown_tick);
-            let at = Instant::now();
-            if self.measuring() {
-                self.sim_elapsed += at.saturating_duration_since(now);
-            }
-            if self.game.tick() != before {
-                self.prepare_until_paint(at);
-            }
-            return next;
-        }
         let before = self.game.tick();
         let next = pump_due(
             now,
             self.next_paint,
-            |paint| self.game.pump_clock(now, paint, self.shown_tick),
+            || self.game.pump_clock(now),
             Instant::now,
         );
         let at = Instant::now();
@@ -600,11 +588,6 @@ impl App {
                 self.resize_surface(actual);
             }
         }
-        // A command can be admitted after the redraw was requested.
-        // Advance it once here only if dispatch has not already done so.
-        if !self.fixed_step && self.game.order_needs_step() {
-            self.pump(Instant::now());
-        }
         let input_done = (self.measuring() && self.offscreen.is_none()).then(Instant::now);
         self.canvas.labels.begin();
         let after_submit = self.game.frame(wall_ms, &mut self.canvas);
@@ -617,11 +600,6 @@ impl App {
 
         let submitting = Instant::now();
         let submit = input_done.map(|_| submitting);
-        if !self.fixed_step && self.game.free_running() {
-            // A late composition must not shorten the next surface interval.
-            // The loop keeps updating the scene while the surface waits.
-            self.next_paint = submitting + PAINT_PERIOD;
-        }
         // A covered battle still completes the frame, including the command
         // feedback barrier. No surface, capture or submission counter is used.
         if !self.visibility.drawable() {
@@ -1104,12 +1082,12 @@ fn presentation_due(
 fn pump_due(
     now: Instant,
     paint: Instant,
-    mut dispatch: impl FnMut(Instant) -> Option<Instant>,
+    mut dispatch: impl FnMut() -> Option<Instant>,
     mut read_time: impl FnMut() -> Instant,
 ) -> Option<Instant> {
     let yield_at = paint.min(now + INPUT_SLICE);
     loop {
-        let next = dispatch(paint)?;
+        let next = dispatch()?;
         if next > now || read_time() >= yield_at {
             return Some(next);
         }
@@ -1480,8 +1458,7 @@ mod tests {
             let next = pump_due(
                 start,
                 start + Duration::from_millis(paint_ms),
-                |limit| {
-                    assert_eq!(limit, start + Duration::from_millis(paint_ms));
+                || {
                     batches += 1;
                     Some(start)
                 },
@@ -1503,7 +1480,7 @@ mod tests {
             let next = pump_due(
                 start,
                 start + PAINT_PERIOD,
-                |_| deadlines.next().expect("advanced past the barrier"),
+                || deadlines.next().expect("advanced past the barrier"),
                 || start,
             );
             assert_eq!(next, stop);

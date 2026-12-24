@@ -51,7 +51,7 @@ const PLATE_Y0: i32 = 157;
 const PLATE_Y1: i32 = 240;
 const PLATE_W: i32 = skin::PLATE_W;
 
-use crate::config::MAX_SPEED;
+use crate::config::{MAX_SPEED, MIN_SPEED};
 const YELLOW: [u8; 4] = dialogs::INK;
 
 /// Independent shell UI clock: 30 animation frames per second.
@@ -533,7 +533,7 @@ impl Menu {
                 if self.page == "maps" || self.page == "campaign" {
                     self.maps.scroll(1);
                 } else if self.page == "options" {
-                    cfg.speed = cfg.speed.saturating_sub(1);
+                    cfg.speed = cfg.speed.saturating_sub(1).max(MIN_SPEED);
                 }
                 false
             }
@@ -663,7 +663,7 @@ impl Menu {
             },
             "options" => match row {
                 0 => {
-                    cfg.speed = cfg.speed.saturating_sub(1);
+                    cfg.speed = cfg.speed.saturating_sub(1).max(MIN_SPEED);
                     false
                 }
                 1 => {
@@ -1179,7 +1179,7 @@ fn rail_rows<'a>(
             (8, maps.caption("gui:back", "上一頁"), true),
         ],
         "options" => vec![
-            (0, "減慢速度", cfg.speed > 0),
+            (0, "減慢速度", cfg.speed > MIN_SPEED),
             (1, "加快速度", cfg.speed < MAX_SPEED),
             (8, "主選單", true),
         ],
@@ -1211,7 +1211,7 @@ fn hover_hint(
                 }
                 .into()
             } else {
-                format!("遊戲速度：{}", crate::config::speed_label(cfg.speed))
+                format!("遊戲速度：{}", cfg.speed)
             }
         } else if page == "load" && dialogs::contains(hover, SHELL_LIST) {
             maps.caption("stt:loadlist", "列出可供載入的遊戲。").into()
@@ -1261,8 +1261,8 @@ fn hover_hint(
         ("maps", 8) => "取消並保留原地圖".into(),
         ("campaign", 0) => "開始選取的戰役任務".into(),
         ("campaign", 8) => "返回單人遊戲".into(),
-        ("options", 0) => format!("目前速度 {}，再減慢一檔", crate::config::speed_label(cfg.speed)),
-        ("options", 1) => format!("目前速度 {}，再加快一檔", crate::config::speed_label(cfg.speed)),
+        ("options", 0) => format!("目前速度 {}，再減慢一檔", cfg.speed),
+        ("options", 1) => format!("目前速度 {}，再加快一檔", cfg.speed),
         ("options", 8) => "返回主選單".into(),
         ("gallery", 0) => "播放預告片（renegade）".into(),
         ("gallery", 1) => "播放片頭動畫".into(),
@@ -1385,7 +1385,7 @@ fn draw_options_body(
     }
     font::label(
         c,
-        &format!("遊戲速度：{}", crate::config::speed_label(cfg.speed)),
+        &format!("遊戲速度：{}", cfg.speed),
         40,
         120,
         500,
@@ -1395,7 +1395,7 @@ fn draw_options_body(
     );
     font::label(
         c,
-        "使用右側按鈕或上下方向鍵調整（0–9）",
+        &format!("使用右側按鈕或上下方向鍵調整（{MIN_SPEED}–{MAX_SPEED}）"),
         40,
         160,
         560,
@@ -1663,14 +1663,15 @@ mod tests {
         let root = temp_root("options");
         let lib = open_yuri_lib(&root);
         let mut cfg = base_cfg(&root);
+        cfg.speed = 4;
         let mut menu = Menu::new(&lib, &cfg);
         assert!(!click_rail(&mut menu, &mut cfg, &lib, 4));
         assert_eq!(menu.page(), "options");
 
         assert!(!click_rail(&mut menu, &mut cfg, &lib, 1));
-        assert_eq!(cfg.speed, 7);
+        assert_eq!(cfg.speed, 5);
         assert!(!click_rail(&mut menu, &mut cfg, &lib, 0));
-        assert_eq!(cfg.speed, 6);
+        assert_eq!(cfg.speed, 4);
 
         // Press row 1, release on row 0 → no activate.
         let (px1, py1) = phys_of_logic(
@@ -1680,7 +1681,16 @@ mod tests {
         let (px0, py0) = phys_of_logic((RAIL_X0 + RAIL_X1) / 2, RAIL_Y0 + RAIL_ROW_H / 2);
         assert!(!menu.pointer("down", px1, py1, &mut cfg, &lib));
         assert!(!menu.pointer("up", px0, py0, &mut cfg, &lib));
-        assert_eq!(cfg.speed, 6);
+        assert_eq!(cfg.speed, 4);
+
+        for _ in 0..8 {
+            menu.key("ArrowDown", &mut cfg);
+        }
+        assert_eq!(cfg.speed, MIN_SPEED);
+        for _ in 0..8 {
+            menu.key("ArrowUp", &mut cfg);
+        }
+        assert_eq!(cfg.speed, MAX_SPEED);
 
         let _ = fs::remove_dir_all(&root);
     }
