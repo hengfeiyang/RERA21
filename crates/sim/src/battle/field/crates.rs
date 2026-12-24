@@ -780,6 +780,7 @@ impl Battle {
                 ok = true;
             }
             PowerupKind::HealBase => {
+                grant_data = 0;
                 for ui in 0..self.units.len() {
                     let unit = self.units[ui];
                     if unit.hp <= 0 || unit.side != side {
@@ -787,6 +788,7 @@ impl Battle {
                     }
                     let max = self.unit_max_hp(ui);
                     if unit.hp < max {
+                        grant_data = grant_data.saturating_add(max - unit.hp);
                         self.units[ui].hp = max;
                         self.push_campaign_health_change(unit.id, ui, unit.hp, max, false);
                     }

@@ -2053,6 +2053,14 @@ impl Game {
             );
         }
         self.hud.draw_notices(c);
+        if !observer
+            && !self.closing_skirmish()
+            && self.message.is_none()
+            && let Some(session) = self.session.as_mut()
+        {
+            self.hud
+                .draw_crate_rewards(c, session.drain_crate_rewards());
+        }
         if let Some(result) = self.session.as_ref().and_then(BattleSession::skirmish_announcement) {
             self.hud.draw_skirmish_outcome(c, result, BATTLE_W, BAR_Y0);
         }

@@ -7,6 +7,7 @@ mod clocks;
 mod indicators;
 mod notices;
 mod panel;
+mod rewards;
 pub(crate) use panel::{PanelCommand, PanelPage};
 mod radar;
 mod radar_events;
@@ -159,6 +160,7 @@ pub struct Hud {
     panel: panel::Panel,
     defeat_notices: Vec<(u8, String)>,
     notices: Vec<notices::Notice>,
+    crate_notices: rewards::Notices,
     pub return_to_menu: bool,
     pub(crate) active_tab: u8,
     page_offset: usize,

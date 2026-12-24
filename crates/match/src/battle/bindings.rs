@@ -13,7 +13,7 @@
 //! side-effects once afterward — never a second `tick_field` / `tick_abilities`
 //! / `tick_order_queues`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use rera21_sim::battle::{
     Battle, CrateGrant, GasParticleView, PowerupKind, WarheadEffects, KIND_BASE, KIND_INFANTRY,
@@ -66,6 +66,7 @@ pub struct SessionBindings {
     building_marks: HashMap<u32, (bool, bool)>,
     /// Reused crate-grant drain buffer (Battle::tick already ran `tick_field`).
     pub(super) grant_scratch: Vec<CrateGrant>,
+    pub(super) crate_rewards: VecDeque<super::CrateReward>,
     /// Reused gas-event drain (clears sim buffer; presentation optional).
     gas_scratch: Vec<GasParticleView>,
     /// ICBM crate sides pending Support gift (drained once per tick).
@@ -99,6 +100,7 @@ impl SessionBindings {
         ctx: BindContext,
         abilities: SessionAbilities,
     ) {
+        self.crate_rewards.clear();
         self.open = open;
         self.ctx = ctx;
         self.abilities = abilities;
