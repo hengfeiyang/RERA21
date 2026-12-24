@@ -924,7 +924,9 @@ impl Input {
             } else {
                 (pose.x, pose.y)
             };
-            if !xs.contains(&x) || !ys.contains(&y) {
+            if !(xs.contains(&x) && ys.contains(&y))
+                && !(world.dropping_infantry(unit) && parachute_intersects(pose, &xs, &ys))
+            {
                 continue;
             }
             let Some(selectable) = world.marquee_candidate(unit) else { continue };
@@ -1267,6 +1269,13 @@ struct WorldView<'a> {
 }
 
 impl<'a> WorldView<'a> {
+    fn dropping_infantry(&self, unit: &UnitDto) -> bool {
+        unit.air_height > 0
+            && unit.kind == KIND_INFANTRY
+            && unit.player_commands()
+            && self.session.is_some_and(|s| s.parachuting(unit.id))
+    }
+
     fn marquee_candidate(&self, unit: &UnitDto) -> Option<bool> {
         match self.session {
             Some(session) => session.marquee_candidate(unit.id),
@@ -1409,14 +1418,42 @@ pub(crate) fn ground_hit_from(
     footprint_hit(pose, px, py, w, h).then_some(PICK_SCORE)
 }
 
+/// Approximate the stock infantry art in logical pixels above the projected
+/// feet. The canopy centre includes the offset within the sprite itself.
+/// The ground shadow and the future landing cell are not part of this hit.
+fn parachute_intersects(
+    pose: &Pose,
+    xs: &std::ops::RangeInclusive<i32>,
+    ys: &std::ops::RangeInclusive<i32>,
+) -> bool {
+    let dx = pose.x.abs_diff(pose.x.clamp(*xs.start(), *xs.end()));
+    let low = pose.y.saturating_sub(*ys.end());
+    let high = pose.y.saturating_sub(*ys.start());
+    let dy = 60_i32.abs_diff(60_i32.clamp(low, high));
+    (dx <= 9 && low <= 24 && high >= -3)
+        || (dx <= 14 && low <= 49 && high >= 25)
+        || (dx <= 26 && dy <= 13 && dx * dx + 4 * dy * dy <= 26 * 26)
+}
+
+pub(crate) fn parachute_hit(pose: &Pose, x: i32, y: i32) -> bool {
+    parachute_intersects(pose, &(x..=x), &(y..=y))
+}
+
 /// Click between presentations. Rank the same displayed geometry as hover.
 fn hit_unit<'a>(px: i32, py: i32, world: &WorldView<'a>, surface: Option<SurfaceCell>) -> Option<&'a UnitDto> {
     let mut best = None;
+    let mut airborne = None;
     for (idx, unit) in world.units.iter().enumerate() {
         if unit.hp <= 0 || unit.sortie || !feet_playable(unit, world) {
             continue;
         }
         let Some(pose) = pose_by_id(world.poses, unit.id) else { continue };
+        if world.dropping_infantry(unit) {
+            if parachute_hit(pose, px, py) && !unit_is_passenger(world.cargo, unit.id) {
+                airborne = Some(unit);
+            }
+            continue;
+        }
         let size = match unit.kind {
             KIND_INFANTRY | KIND_VEHICLE => (1, 1),
             KIND_BASE => foundation_size(unit, world.catalog, world.session),
@@ -1435,7 +1472,7 @@ fn hit_unit<'a>(px: i32, py: i32, world: &WorldView<'a>, surface: Option<Surface
             best = Some(candidate);
         }
     }
-    best.map(|(_, _, idx)| &world.units[idx])
+    airborne.or_else(|| best.map(|(_, _, idx)| &world.units[idx]))
 }
 
 /// Live [`BattleSession::structure_size`] when present; else catalog / type table.
@@ -1777,6 +1814,21 @@ mod tests {
         input.down(320, 120);
         assert!(input.up(300, 100, false, false, &st, &poses, Some((7, 5))).is_none());
         assert!(input.selected.is_empty());
+    }
+
+    #[test]
+    fn parachute_picks_body_lines_and_canopy_but_not_landing_cell() {
+        let mut p = pose(10, 795, 472);
+        p.shadow_drop = 129;
+        assert!(parachute_hit(&p, 795, 465));
+        assert!(parachute_hit(&p, 802, 440));
+        assert!(parachute_hit(&p, 775, 412));
+        assert!(!parachute_hit(&p, 821, 461));
+        assert!(!parachute_hit(&p, 795, 601));
+        assert!(parachute_intersects(&p, &(747..=772), &(410..=413)));
+        assert!(parachute_intersects(&p, &(790..=800), &(425..=435)));
+        assert!(!parachute_intersects(&p, &(768..=770), &(399..=402)));
+        assert!(!parachute_intersects(&p, &(770..=820), &(490..=602)));
     }
 
     #[test]

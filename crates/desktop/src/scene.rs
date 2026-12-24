@@ -538,6 +538,7 @@ fn draw_units<'a>(
     let mut terrain = terrain.into_iter().peekable();
     let mut walls = std::mem::take(&mut decks.scenery);
     let mut hover = HoverPick::new(input);
+    let mut parachute = None;
     if let (Some((x, y)), Some(session)) = (hover.point, session) {
         let (wx, wy) = crate::game::screen_to_world(cam, x, y);
         hover.surface = land.pointer_cell(wx, wy, session);
@@ -580,7 +581,18 @@ fn draw_units<'a>(
         // the projected hit target without painting a second flying sprite.
         if descending && (unit.kind == KIND_INFANTRY || unit.side == SIDE_PLAYER) {
             if land.in_playable(unit.x, unit.y) {
-                hover.ground_from(index, order, (1, 1), (pose.x, pose.y));
+                if unit.kind == KIND_INFANTRY && unit.player_commands() {
+                    // The descent pass paints over ground units. As in the
+                    // input scan, prefer the newest overlapping passenger.
+                    if hover
+                        .point
+                        .is_some_and(|(x, y)| crate::input::parachute_hit(pose, x, y))
+                    {
+                        parachute = parachute.max(Some(unit.id));
+                    }
+                } else {
+                    hover.ground_from(index, order, (1, 1), (pose.x, pose.y));
+                }
             }
             continue;
         }
@@ -803,6 +815,7 @@ fn draw_units<'a>(
             && unit_sprite(lib, art, unit, pose, poses, snap.tick, session, tid, infantry_uniform(session, unit))
                 .is_some_and(|(img, ox, oy)| sprite_body_hit(img, ox, oy, pose.x, pose.y, x, y))
     });
+    markers.hover = parachute.or(markers.hover);
     markers
 }
 
