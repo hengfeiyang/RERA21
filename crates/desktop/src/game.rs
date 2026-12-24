@@ -1577,6 +1577,16 @@ impl Game {
             _ => false,
         };
         self.target_lines.on_dispatch(&request, tick);
+        let advance = matches!(request, Request::AttackMove { .. });
+        let mark_target = advance
+            || matches!(
+                request,
+                Request::Move { .. }
+                    | Request::Attack { .. }
+                    | Request::ForceAttack { .. }
+                    | Request::AttackGround { .. }
+                    | Request::AttackTerrain { .. }
+            );
         let clear_trail_ids = match &request {
             Request::Stop { ids }
             | Request::GroupTarget { ids, .. }
@@ -1610,7 +1620,12 @@ impl Game {
         match resp {
             BattleResponse::State { .. } => {
                 if !stepping {
-                    self.audio.accepted(sound, &session.drain_feedback());
+                    let feedback = session.drain_feedback();
+                    if mark_target {
+                        self.target_lines
+                            .acknowledge(self.hud.ui_now(), &feedback, advance);
+                    }
+                    self.audio.accepted(sound, &feedback);
                 }
                 if let Some(land) = &self.land {
                     for cue in session.drain_sale_cues() {
@@ -1980,6 +1995,7 @@ impl Game {
                     units,
                     session,
                     tick: *tick,
+                    now: self.hud.ui_now(),
                     match_over: winner.is_some(),
                     show_action_lines: self.show_action_lines,
                 },

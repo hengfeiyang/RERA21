@@ -5,10 +5,13 @@
 //! Accepted moves replace the visible target on the next simulation step.
 //! Confirmed Move cells keep the final stride visible during interpolation.
 
+mod cue;
+
 use crate::canvas::Canvas;
 use crate::motion::Pose;
 use crate::terrain::Terrain;
-use rera21_match::battle::{BattleSession, OrderTarget, Request, UnitDto};
+use rera21_match::battle::{BattleSession, FeedbackPulse, OrderTarget, Request, UnitDto};
+use std::time::Instant;
 
 const VIEW_W: i32 = 1112;
 const VIEW_H: i32 = 960;
@@ -31,6 +34,7 @@ pub(super) struct DrawView<'a> {
     pub(super) units: &'a [UnitDto],
     pub(super) session: &'a BattleSession,
     pub(super) tick: u32,
+    pub(super) now: Instant,
     pub(super) match_over: bool,
     pub(super) show_action_lines: bool,
 }
@@ -95,6 +99,7 @@ impl SavedLines {
 /// Per-frame overlay of active player Move / Attack orders for the selection.
 #[derive(Default)]
 pub(super) struct TargetLines {
+    cue: Option<cue::Cue>,
     start_tick: Option<u32>,
     next_serial: u32,
     /// Explicit Move cells recorded after a successful order, keyed by id.
@@ -124,7 +129,16 @@ impl TargetLines {
         if !self.active(tick) {
             self.confirmed.clear();
         }
+        self.cue = None;
         self.start_tick = Some(tick);
+    }
+
+    /// One marker per accepted order, even for a large selection. This must
+    /// never acknowledge a pending line or enter the saved order history.
+    pub(super) fn acknowledge(&mut self, now: Instant, feedback: &[FeedbackPulse], advance: bool) {
+        self.cue = feedback
+            .iter()
+            .find_map(|&pulse| cue::Cue::new(pulse, now, advance));
     }
 
     /// Reissuing an identical order is a new gesture. Simulation steps and
@@ -278,6 +292,14 @@ impl TargetLines {
                     }
                 }
             }
+        }
+        if view.match_over {
+            self.cue = None;
+        }
+        if view.show_action_lines
+            && let Some(cue) = self.cue
+        {
+            cue.draw(c, &view, selected);
         }
         if !self.begin_frame(view.tick, view.match_over) {
             return false;
@@ -830,6 +852,10 @@ mod tests {
         }
 
         fn draw(&mut self, tick: u32, selected: &[u32]) -> bool {
+            self.draw_at(tick, selected, Instant::now(), true)
+        }
+
+        fn draw_at(&mut self, tick: u32, selected: &[u32], now: Instant, show: bool) -> bool {
             let poses = [Pose {
                 id: 1,
                 x: self.source.0 - self.cam.0,
@@ -855,8 +881,9 @@ mod tests {
                     units: &[unit(1, 1, 1, 0)],
                     session: &self.session,
                     tick,
+                    now,
                     match_over: false,
-                    show_action_lines: true,
+                    show_action_lines: show,
                 },
                 selected,
                 |stamp| self.painted = Some(stamp),
@@ -867,6 +894,66 @@ mod tests {
             let (sx, sy) = world_to_screen(self.cam, self.land.world(x, y));
             pixel(&self.canvas, sx, sy) == MOVE_COLOR
         }
+    }
+
+    #[test]
+    fn receipt_is_immediate_without_confirming_a_route_and_fades_on_ui_time() {
+        use rera21_match::battle::{FeedbackPulse, OrderFeedback};
+        use std::time::Duration;
+
+        let mut t = OverlayTest::new();
+        let start = Instant::now();
+        let pulse = FeedbackPulse {
+            kind: OrderFeedback::Move,
+            tick: 10,
+            unit: 1,
+            x: 4,
+            y: 2,
+            target: 0,
+        };
+        let (x, y) = world_to_screen(t.cam, t.land.world(4, 2));
+        let black = [0, 0, 0, 255];
+        t.lines.restart(10);
+        for rejected in [
+            FeedbackPulse { unit: 0, ..pulse },
+            FeedbackPulse { x: -1, ..pulse },
+            FeedbackPulse {
+                kind: OrderFeedback::None,
+                ..pulse
+            },
+        ] {
+            t.lines.acknowledge(start, &[rejected], false);
+            assert!(t.lines.cue.is_none());
+        }
+        t.lines.acknowledge(start, &[pulse], false);
+        assert!(!t.draw_at(10, &[1], start, true));
+        assert!(t.painted.is_none());
+        assert_eq!(pixel(&t.canvas, x, y), black);
+        assert_ne!(pixel(&t.canvas, x + 32, y), black);
+
+        // Don't leak hidden targets or draw the previous selection's marker.
+        t.draw_at(10, &[1], start, false);
+        assert_eq!(pixel(&t.canvas, x + 32, y), black);
+        t.draw_at(10, &[2], start, true);
+        assert_eq!(pixel(&t.canvas, x + 32, y), black);
+        t.draw_at(10 + SHOW_TICKS, &[1], start, true);
+        assert_ne!(pixel(&t.canvas, x + 32, y), black);
+        t.draw_at(
+            10 + SHOW_TICKS,
+            &[1],
+            start + Duration::from_millis(440),
+            true,
+        );
+        assert!(t.canvas.pixels.chunks_exact(4).all(|px| px == black));
+
+        let hidden = FeedbackPulse {
+            target: 2,
+            kind: OrderFeedback::Attack,
+            ..pulse
+        };
+        t.lines.acknowledge(start, &[hidden], false);
+        t.draw_at(11, &[1], start, true);
+        assert!(t.canvas.pixels.chunks_exact(4).all(|px| px == black));
     }
 
     #[test]
