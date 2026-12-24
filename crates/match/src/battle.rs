@@ -1211,6 +1211,19 @@ impl BattleSession {
         })
     }
 
+    /// Local infiltration bonus for a producer or its newly trained units.
+    /// Alternate cameo artwork can include classes that do not receive training.
+    pub fn veteran_production(&self, type_id: &str) -> bool {
+        if self.factory.veteran_types() == 0 {
+            return false;
+        }
+        self.rules.as_ref().is_some_and(|rules| {
+            rules
+                .get(type_id)
+                .is_some_and(|t| self.factory.veteran_production(rules, t))
+        })
+    }
+
     /// Map experience to the order used by rank navigation (highest first).
     pub fn unit_rank(&self, id: u32) -> u8 {
         self.battle.as_ref().and_then(|b| b.veteran_level(id)).unwrap_or_default() as u8
@@ -10562,6 +10575,44 @@ mod tests {
         assert!(!session.veteran_cameo("GACNST"));
         assert!(!session.veteran_cameo("unknown"));
         assert_eq!(session.unit_rank(1), 0);
+    }
+
+    #[test]
+    fn training_preview_tracks_local_factory_classes_and_resets_on_restart() {
+        let mut body = factory_delivery_start();
+        let rules = &mut body["rules"];
+        rules["InfantryTypes"] = json!([["0", "GI"], ["1", "SPY"]]);
+        rules["GI"] = json!([["Strength", "100"], ["Trainable", "yes"]]);
+        rules["SPY"] = json!([["Strength", "50"], ["Trainable", "no"]]);
+        rules["VehicleTypes"] = json!([["0", "MTNK"], ["1", "SHIP"]]);
+        rules["SHIP"] = json!([["Strength", "600"], ["Naval", "yes"], ["Trainable", "yes"]]);
+        let mut s = BattleSession::new();
+        assert!(matches!(
+            handle(&mut s, &body),
+            BattleResponse::State { .. }
+        ));
+        for id in ["GAPILE", "GAWEAP", "GI", "MTNK"] {
+            assert!(!s.veteran_production(id));
+        }
+        s.factory.add_veteran_type(1);
+        s.factory.add_veteran_type(1);
+        for id in ["GAPILE", "GI"] {
+            assert!(s.veteran_production(id), "{id}");
+        }
+        for id in ["GAWEAP", "MTNK", "SPY", "GACNST", "missing"] {
+            assert!(!s.veteran_production(id), "{id}");
+        }
+        s.factory.add_veteran_type(2);
+        for id in ["GAWEAP", "MTNK"] {
+            assert!(s.veteran_production(id), "{id}");
+        }
+        assert!(!s.veteran_production("SHIP"));
+        assert!(matches!(
+            handle(&mut s, &body),
+            BattleResponse::State { .. }
+        ));
+        assert!(!s.veteran_production("GI"));
+        assert!(!s.veteran_production("GAWEAP"));
     }
 
     #[test]

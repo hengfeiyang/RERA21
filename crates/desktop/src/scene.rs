@@ -380,6 +380,7 @@ impl UnitMark {
 
 enum StatusMark {
     Rank(UnitMark),
+    Training((i32, i32), (i32, i32, i32)),
     Wrench { center: (i32, i32), frame: usize },
 }
 
@@ -774,6 +775,12 @@ fn draw_units<'a>(
                     frame: crate::pips::wrench_frame(snap.tick, art.animation_speed),
                 });
             }
+            if unit.side == SIDE_PLAYER && unit.hp > 0 && game.veteran_production(type_id) {
+                markers.status.push(StatusMark::Training(
+                    (pose.x, pose.y),
+                    art.building_shape(type_id),
+                ));
+            }
         }
 
         if !drew && !type_id.is_empty() && !is_synthetic(type_id) {
@@ -850,6 +857,7 @@ fn finish_world(
 ) {
     for mark in &markers.status {
         match mark {
+            StatusMark::Training(at, shape) => crate::pips::draw_factory_star(c, *at, *shape),
             StatusMark::Rank(mark) => art.pips.draw_rank(c, mark.at, mark.infantry, mark.rank),
             StatusMark::Wrench { center, frame } => art.pips.draw_wrench(c, *center, *frame),
         }

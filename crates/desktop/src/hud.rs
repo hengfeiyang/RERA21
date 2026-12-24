@@ -786,7 +786,7 @@ impl Hud {
         if let Some((x, y, w, h, Some(ink))) = tip_geom {
             c.outline(x, y, w, h, ink);
         }
-        self.draw_build_badges(c);
+        self.draw_build_badges(c, owners.map(|(session, _)| session));
         if let Some((hx, hy, hw, hh, _)) = tip_geom {
             if self.panel.tooltips {
                 self.update_hover_tip(c, input.hover, hx, hy, hw, hh);
@@ -1492,20 +1492,39 @@ impl Hud {
         self.assets.as_ref().map_or(("READY", "HOLD"), |a| (&a.ready_label, &a.hold_label))
     }
 
-    fn draw_build_badges(&self, c: &mut Canvas) {
+    fn draw_build_badges(
+        &self,
+        c: &mut Canvas,
+        session: Option<&rera21_match::battle::BattleSession>,
+    ) {
         let (ready_word, hold_word) = self.cameo_status_labels();
         let font = self.assets.as_ref().and_then(|a| a.game_font.as_ref());
         for hit in &self.hits {
-            let (ready, paused, count) = match hit.kind {
-                HitKind::Build { ready, paused, quantity, is_head, .. } =>
-                    (ready, paused, show_cameo_quantity(quantity, is_head).then_some(quantity)),
-                HitKind::Support { ready, paused, .. } => (ready, paused, None),
+            let (ready, paused, count, veteran) = match hit.kind {
+                HitKind::Build {
+                    ready,
+                    paused,
+                    quantity,
+                    is_head,
+                    ..
+                } => (
+                    ready,
+                    paused,
+                    show_cameo_quantity(quantity, is_head).then_some(quantity),
+                    session.is_some_and(|s| s.veteran_production(&hit.type_id))
+                        && !self.assets.as_ref().is_some_and(|a| {
+                            a.cameos[1]
+                                .get(hit.type_id.trim())
+                                .is_some_and(Option::is_some)
+                        }),
+                ),
+                HitKind::Support { ready, paused, .. } => (ready, paused, None, false),
                 _ => continue,
             };
             let status = if ready { Some(ready_word) } else { paused.then_some(hold_word) };
-            if status.is_some() || count.is_some() {
+            if veteran || status.is_some() || count.is_some() {
                 let slot = CameoSlot { x: hit.x, y: hit.y, w: hit.w, h: hit.h, side: self.side };
-                slot.badges(c, status, count, font);
+                slot.badges(c, status, count, font, veteran);
             }
         }
     }
@@ -2139,8 +2158,17 @@ impl CameoSlot {
         }
     }
 
-    fn badges(&self, c: &mut Canvas, status: Option<&str>, count: Option<usize>, font: Option<&counter::GameFont>) {
+    fn badges(
+        &self,
+        c: &mut Canvas,
+        status: Option<&str>,
+        count: Option<usize>,
+        font: Option<&counter::GameFont>,
+        veteran: bool,
+    ) {
         let line = font.map_or(CAMEO_BADGE_LINE, |f| f.height() + 1);
+        let star = veteran.then(crate::pips::star_image);
+        let mut star_y = 2;
         let count_x = count.map(|n| {
             let mut digits = [0; usize::MAX.ilog10() as usize + 1];
             let label = queue_digits(n, &mut digits);
@@ -2157,7 +2185,15 @@ impl CameoSlot {
             let (ox, oy) = status_label_offset(self.w, self.h, metrics.0, line, count_x);
             if count_x.is_none_or(|x| oy > 1 || ox + metrics.0 + 4 <= x) {
                 self.badge(c, label, metrics, (ox, oy), line);
+                // The count is on the right. Only a top-row status plate
+                // can overlap the star in the upper left corner.
+                if oy == 1 && star.is_some_and(|s| ox < s.w as i32 + 4) {
+                    star_y += line + 2;
+                }
             }
+        }
+        if let Some(star) = star {
+            c.blit(star, self.x + 2, self.y + star_y);
         }
     }
 
@@ -5333,6 +5369,25 @@ mod tests {
     }
 
     #[test]
+    fn production_star_keeps_the_counter_and_hold_plate_clear() {
+        let cell = CameoSlot {
+            x: 10,
+            y: 10,
+            w: 60,
+            h: 48,
+            side: 0,
+        };
+        for (status, offset) in [(None, 0), (Some("HOLD"), CAMEO_BADGE_LINE + 2)] {
+            let mut expected = Canvas::new();
+            let mut actual = Canvas::new();
+            cell.badges(&mut expected, status, Some(12), None, false);
+            expected.blit(crate::pips::star_image(), cell.x + 2, cell.y + 2 + offset);
+            cell.badges(&mut actual, status, Some(12), None, true);
+            assert!(actual.pixels == expected.pixels, "{status:?}");
+        }
+    }
+
+    #[test]
     fn production_plate_uses_full_line_for_status_and_counter() {
         let mut canvas = Canvas::new();
         let white = [255; 4];
@@ -5346,7 +5401,7 @@ mod tests {
             assert_eq!(sample_rgba(&canvas, 10 + dx, 10), color);
         }
         let cell = CameoSlot { y: 60, ..cell };
-        cell.badges(&mut canvas, Some("HOLD"), Some(12), None);
+        cell.badges(&mut canvas, Some("HOLD"), Some(12), None, false);
         for y in 60..79 {
             assert_eq!(sample_rgba(&canvas, 10, y), shaded);
         }

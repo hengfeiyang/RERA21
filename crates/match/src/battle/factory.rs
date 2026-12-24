@@ -314,6 +314,19 @@ impl Factory {
             .is_some_and(|bit| self.veteran_types & bit != 0)
     }
 
+    /// The vehicles tab mixes war factories, shipyards and airfields. Use the
+    /// producer class for buildings and the delivery rules for their products.
+    pub(super) fn veteran_production(&self, rules: &Rules, techno: &Techno) -> bool {
+        if techno.kind != KIND_BUILDING {
+            return veteran_covers(self.veteran_types, rules, techno);
+        }
+        match producer_slot(techno) {
+            Some(catalog::P_INFANTRY) => self.veteran_types & catalog::VET_INFANTRY != 0,
+            Some(catalog::P_WAR) => self.veteran_types & catalog::VET_UNIT != 0,
+            _ => false,
+        }
+    }
+
     /// Bind the player country id for RequiredHouses / ForbiddenHouses.
     pub(super) fn set_country(&mut self, country: Option<&str>) {
         self.country = country
