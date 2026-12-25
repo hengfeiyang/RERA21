@@ -1279,6 +1279,41 @@ mod tests {
     }
 
     #[test]
+    fn moving_tank_steers_through_two_adjacent_gentle_turns() {
+        // A forced east, southeast, east path. The first two steps already
+        // share a bend, leaving the third one to steer on its own.
+        let mut blocked = vec![true; 24];
+        for (x, y) in [(0, 0), (1, 0), (2, 1), (3, 1), (4, 1), (5, 3)] {
+            blocked[y * 6 + x] = false;
+        }
+        let mut b = Battle::new(
+            6,
+            4,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 0, 0),
+                u(2, SIDE_ENEMY, KIND_BASE, 5, 3),
+            ],
+            blocked,
+        );
+        assert!(b.configure(1, mobile_spec(7)));
+        assert!(b.configure_motion(1, 65));
+        assert!(b.configure_body_turn(1, 225));
+        assert!(b.seed_body_yaw(1, 64));
+        b.move_to(&[1], 4, 1);
+        for _ in 0..23 {
+            b.tick();
+            assert!(b.stride_ticks(1) > 0, "paused at tick {}", b.tick_count());
+        }
+        assert_eq!((b.units()[0].x, b.units()[0].y), (3, 1));
+        assert!(!b.body_turn_idle(1));
+        for _ in 0..6 {
+            b.tick();
+        }
+        assert_eq!(b.body_yaw32(1), Some(270 * 32));
+        assert!(b.stride_ticks(1) > 0);
+    }
+
+    #[test]
     fn ground_drive_retarget_during_a_bend_keeps_its_exit_but_not_the_rest_of_the_path() {
         let mut b = bending_vehicle();
         b.tick();

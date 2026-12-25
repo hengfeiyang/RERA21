@@ -719,10 +719,20 @@ impl Battle {
         if arc == 0 {
             return false;
         }
-        // A ground drive may steer through an admitted two-cell
-        // bend. A fresh order at the end of a straight needs a new heading.
-        if self.is_ship_drive(ui) || self.fixed_ground_drive(ui) {
-            return !self.agents[ui].motion.track.exiting();
+        let agent = &self.agents[ui];
+        if self.is_ship_drive(ui) {
+            return !agent.motion.track.exiting();
+        }
+        if self.fixed_ground_drive(ui) {
+            // Two adjacent bends can share a cell. When the next edge
+            // could not be reserved as part of the first bend, let the
+            // rolling hull turn one octant alongside that stride. A stop,
+            // a blocked handoff or a sharper turn still requires a pivot.
+            let rolling = matches!(agent.order, Order::Move { .. })
+                && agent.motion.pace > 0
+                && agent.motion.track.handoff_tick == self.tick
+                && arc <= 45 * 32;
+            return !agent.motion.track.exiting() && !rolling;
         }
         self.agents[ui].motion.pace == 0 || arc >= 2880
     }
