@@ -308,6 +308,29 @@ fn outline_is_hollow_one_pixel() {
 }
 
 #[test]
+fn raised_terrain_keeps_highlight_detail_and_leaves_other_layers_alone() {
+    let mut c = Canvas::new();
+    let mut ramp = Image::new(256, 1, vec![]);
+    for (i, pixel) in ramp.pixels.chunks_exact_mut(4).enumerate() {
+        pixel.copy_from_slice(&[i as u8, i as u8, i as u8, 255]);
+    }
+    ramp.index_coverage();
+    let gain = [5120, 4096, 2048];
+    c.blit_terrain(&ramp, 0, 0, gain);
+    c.blit_gain(&ramp, 0, 1, gain);
+    assert_eq!(px(&c, 80, 0), [100, 80, 40, 255]);
+    assert_eq!(px(&c, 224, 1), [255, 224, 112, 255]);
+    assert_eq!(px(&c, 224, 0), [232, 224, 112, 255]);
+    assert_eq!(px(&c, 244, 0), [247, 244, 122, 255]);
+    for x in 1..256 {
+        let rgba = px(&c, x, 0);
+        assert!(rgba[0] >= px(&c, x - 1, 0)[0]);
+        assert!(rgba[0] >= rgba[1]);
+        assert_eq!(rgba[1..], px(&c, x, 1)[1..]);
+    }
+}
+
+#[test]
 fn blit_skips_transparent_and_fast_copies_opaque_rows() {
     let mut c = Canvas::new();
     c.clear([7, 7, 7, 255]);

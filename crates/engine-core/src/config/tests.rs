@@ -59,14 +59,14 @@ fn only_interactive_lobbies_inherit_valid_profile_preferences() {
         credits: 14_000,
         unit_count: 3,
         flags: [true; 5],
-        speed: 9,
+        speed: 6,
     };
     saved.rows[0].country = 5;
     saved.rows[1].cpu = 3;
     saved.save(dir, &vanilla).unwrap();
     let cfg = parse(&[]);
     assert_eq!(cfg.setup.rows, saved.rows);
-    assert_eq!((cfg.faction, cfg.speed), (1, 9));
+    assert_eq!((cfg.faction, cfg.speed), (1, 6));
     assert_eq!(cfg.campaign_speed, DEFAULT_CAMPAIGN_SPEED);
     let pinned = parse(&["--speed=4", "--faction=0", "--seed=77"]);
     assert_eq!((pinned.speed, pinned.setup.rows[0].country), (4, 0));
@@ -120,13 +120,13 @@ fn resource_switch_reapplies_launch_options_over_the_selected_lobby() {
         credits: 7000,
         unit_count: 3,
         flags: [true; 5],
-        speed: 8,
+        speed: 5,
     };
     saved.rows[0].country = 5;
     saved.rows[2].cpu = 3;
     saved.save(dir, &normal).unwrap();
     normal.switch_lobby("yuri", None, Some(dir));
-    assert_eq!((normal.speed, normal.faction), (8, 1));
+    assert_eq!((normal.speed, normal.faction), (5, 1));
     pinned.switch_lobby("yuri", None, Some(dir));
     assert_eq!((pinned.speed, pinned.setup.rows[0].country), (4, 9));
     assert_eq!(pinned.setup.rows[2].cpu, 3);
@@ -173,7 +173,7 @@ fn defaults_with_explicit_assets() {
     assert!(!cfg.direct);
     assert!(!cfg.offscreen);
     assert_eq!(cfg.faction, 0);
-    assert_eq!(cfg.speed, 6);
+    assert_eq!(cfg.speed, 4);
     assert_eq!(cfg.frames, None);
     assert_eq!(cfg.snapshot, None);
     assert_eq!(cfg.script, None);
@@ -293,7 +293,7 @@ fn faction_sets_chief_country_to_america_russia_or_yuri() {
     assert_eq!(yuri.setup.rows[1].cpu, 2);
     assert_eq!(yuri.setup.rows[1].country, 10);
     assert_eq!(yuri.setup.credits, 10_000);
-    assert_eq!(yuri.speed, 6);
+    assert_eq!(yuri.speed, DEFAULT_SPEED);
 }
 
 #[test]
@@ -365,8 +365,8 @@ fn rejects_illegal_values() {
     assert!(parse_from(args(&["--frames", "-1"]), None).is_err());
     assert!(parse_from(args(&["--mystery"]), None).is_err());
     assert!(parse_from(args(&["orphan"]), None).is_err());
-    assert!(parse_from(args(&["--speed", "0", "--assets", &root_s]), None).is_ok());
-    assert!(parse_from(args(&["--speed", "9", "--assets", &root_s]), None).is_ok());
+    assert!(parse_from(args(&["--speed", "0", "--assets", &root_s]), None).is_err());
+    assert!(parse_from(args(&["--speed", "9", "--assets", &root_s]), None).is_err());
     assert!(parse_from(args(&["--faction", "0", "--assets", &root_s]), None).is_ok());
     // Default profile is yuri: faction 2 (Yuri) remains legal.
     assert!(parse_from(args(&["--faction", "2", "--assets", &root_s]), None).is_ok());
@@ -388,13 +388,20 @@ fn rejects_illegal_values() {
 }
 
 #[test]
-fn speed_nine_is_accepted_local_extreme() {
-    let root = temp_dir("speed-nine");
-    let root_s = root.to_str().unwrap().to_string();
-    let cfg = parse_from(args(&["--assets", &root_s, "--speed=9"]), None).unwrap();
-    assert_eq!(cfg.speed, 9);
-    let maxed = parse_from(args(&["--assets", &root_s, "--speed", "9"]), None).unwrap();
-    assert_eq!(maxed.speed, 9);
+fn only_six_playable_speeds_are_accepted() {
+    let root = temp_dir("speed-range");
+    for level in 0..=9 {
+        let value = level.to_string();
+        let single = format!("--speed={value}");
+        for options in [args(&[&single]), args(&["--speed", &value])] {
+            let parsed = parse_from(options, Some(root.clone().into_os_string()));
+            if (1..=6).contains(&level) {
+                assert_eq!(parsed.unwrap().speed, level);
+            } else {
+                assert!(parsed.unwrap_err().contains("--speed"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -704,20 +711,20 @@ fn campaign_speed_is_independent_of_skirmish_and_respects_launch_options() {
         |flags: &[&str]| parse_from(args(flags), Some(root.clone().into_os_string())).unwrap();
     for profile in ["ra2", "yuri"] {
         let mut cfg = parse(&["--profile", profile]);
-        assert_eq!(cfg.local_speed(), 6);
-        cfg.set_local_speed(8);
+        assert_eq!(cfg.local_speed(), 4);
+        cfg.set_local_speed(5);
         cfg.campaign = true;
-        assert_eq!(cfg.local_speed(), 6);
+        assert_eq!(cfg.local_speed(), 4);
         cfg.set_local_speed(2);
         cfg.campaign = false;
-        assert_eq!(cfg.local_speed(), 8);
+        assert_eq!(cfg.local_speed(), 5);
         cfg.campaign = true;
         assert_eq!(cfg.local_speed(), 2);
         let direct = parse(&["--profile", profile, "--direct", "--campaign"]);
-        assert_eq!(direct.local_speed(), 6);
+        assert_eq!(direct.local_speed(), 4);
     }
-    assert_eq!(parse(&["--speed=4", "--campaign"]).local_speed(), 4);
-    assert_eq!(parse(&["--campaign", "--speed", "0"]).local_speed(), 0);
+    assert_eq!(parse(&["--speed=6", "--campaign"]).local_speed(), 6);
+    assert_eq!(parse(&["--campaign", "--speed", "1"]).local_speed(), 1);
     fs::remove_dir_all(root).unwrap();
 }
 

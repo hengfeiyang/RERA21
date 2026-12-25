@@ -17,7 +17,7 @@ mod movie;
 pub(crate) mod results;
 mod setup;
 pub(crate) use maps::{battlefield_label, load_csf};
-pub(crate) use setup::{COUNTRY_NAMES, FLAG_FILES, load_pcx};
+pub(crate) use setup::{COUNTRY_NAMES, CPU_LABELS, FLAG_FILES, load_pcx};
 mod skin;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod title;
@@ -32,6 +32,7 @@ use maps::Catalog;
 use movie::Movie;
 pub(crate) use movie::{Clip as MovieClip, chinese_ui as movie_chinese_ui};
 use setup::Panel;
+pub(crate) use setup::blit_fit;
 use skin::{BTN_ROWS, RailNav, Skin};
 use web_time::Instant;
 
@@ -66,7 +67,7 @@ const PLATE_Y0: i32 = 157;
 const PLATE_Y1: i32 = 240;
 const PLATE_W: i32 = skin::PLATE_W;
 
-use crate::config::MAX_SPEED;
+use crate::config::{MAX_SPEED, MIN_SPEED};
 const YELLOW: [u8; 4] = dialogs::INK;
 
 /// Independent shell UI clock: 30 animation frames per second.
@@ -959,7 +960,7 @@ impl Menu {
                 if self.page == "maps" {
                     self.maps.list.key(1);
                 } else if self.page == "options" {
-                    cfg.speed = cfg.speed.saturating_sub(1);
+                    cfg.speed = cfg.speed.saturating_sub(1).max(MIN_SPEED);
                 }
                 false
             }
@@ -1139,7 +1140,7 @@ impl Menu {
             }
             "options" => match row {
                 0 => {
-                    cfg.speed = cfg.speed.saturating_sub(1);
+                    cfg.speed = cfg.speed.saturating_sub(1).max(MIN_SPEED);
                     false
                 }
                 1 => {
@@ -1714,7 +1715,7 @@ impl Menu {
                 (8, maps.caption("gui:back", "上一頁"), true),
             ],
             "options" => vec![
-                (0, "減慢速度", cfg.speed > 0),
+                (0, "減慢速度", cfg.speed > MIN_SPEED),
                 (1, "加快速度", cfg.speed < MAX_SPEED),
                 (2, "顯示設定", true),
                 (8, lan.t(page_title("main"), "Main Menu"), true),
@@ -1749,10 +1750,12 @@ fn hover_hint(
                 }
                 .into()
             } else {
-                format!("遊戲速度：{}", crate::config::speed_label(cfg.speed))
+                format!("遊戲速度：{}", cfg.speed)
             }
         } else if page == "display" {
             display_page::hint(hover).into()
+        } else if page == "setup" {
+            setup::hint(hover).into()
         } else if page == "load" && dialogs::contains(hover, SHELL_LIST) {
             maps.caption("stt:loadlist", "列出可供載入的遊戲。").into()
         } else if page == "gallery" {
@@ -1843,14 +1846,8 @@ fn hover_hint(
         ("maps", 8) => "取消並保留原地圖".into(),
         ("campaign", 0) => "切換陣營與關卡選擇".into(),
         ("campaign", 8) => "返回單人遊戲".into(),
-        ("options", 0) => format!(
-            "目前速度 {}，再減慢一檔",
-            crate::config::speed_label(cfg.speed)
-        ),
-        ("options", 1) => format!(
-            "目前速度 {}，再加快一檔",
-            crate::config::speed_label(cfg.speed)
-        ),
+        ("options", 0) => format!("目前速度 {}，再減慢一檔", cfg.speed),
+        ("options", 1) => format!("目前速度 {}，再加快一檔", cfg.speed),
         ("options", 2) => "設定螢幕、解析度與戰場縮放".into(),
         ("display", 0) => "儲存並套用顯示設定".into(),
         ("display", 1) => "將戰場初始倍率重設為 100%，按套用後生效".into(),
@@ -2012,7 +2009,7 @@ fn draw_options_body(
     }
     font::label(
         c,
-        &format!("遊戲速度：{}", crate::config::speed_label(cfg.speed)),
+        &format!("遊戲速度：{}", cfg.speed),
         40,
         120,
         500,
@@ -2022,7 +2019,7 @@ fn draw_options_body(
     );
     font::label(
         c,
-        "使用右側按鈕或上下方向鍵調整（0–9）",
+        &format!("使用右側按鈕或上下方向鍵調整（{MIN_SPEED}–{MAX_SPEED}）"),
         40,
         160,
         560,

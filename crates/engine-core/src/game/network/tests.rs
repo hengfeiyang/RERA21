@@ -811,7 +811,7 @@ fn lan_mounted_process_pair() {
                 g.message
             );
             let before = g.tick();
-            let _ = g.pump_clock(h.time, h.time + Duration::from_millis(16), before);
+            let _ = g.pump_clock(h.time);
             if !host && (32..96).contains(&before) {
                 h.time += Duration::from_millis(60);
                 g.hidden_lan_frame(&mut h.canvas);

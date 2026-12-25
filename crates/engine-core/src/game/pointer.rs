@@ -18,6 +18,7 @@ pub(super) enum Capture {
     /// Losing the armed power during the press must not turn it into a unit order.
     RadarPower(String),
     Bar(Point),
+    Strip(super::strip::Action),
     Right(RightDrag),
 }
 

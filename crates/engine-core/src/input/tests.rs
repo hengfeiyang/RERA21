@@ -306,6 +306,21 @@ fn band_latches_at_five_and_only_empty_bands_fall_through() {
 }
 
 #[test]
+fn parachute_picks_body_lines_and_canopy_but_not_landing_cell() {
+    let mut p = pose(10, 795, 472);
+    p.shadow_drop = 129;
+    assert!(parachute_hit(&p, 795, 465));
+    assert!(parachute_hit(&p, 802, 440));
+    assert!(parachute_hit(&p, 775, 412));
+    assert!(!parachute_hit(&p, 821, 461));
+    assert!(!parachute_hit(&p, 795, 601));
+    assert!(parachute_intersects(&p, &(747..=772), &(410..=413)));
+    assert!(parachute_intersects(&p, &(790..=800), &(425..=435)));
+    assert!(!parachute_intersects(&p, &(768..=770), &(399..=402)));
+    assert!(!parachute_intersects(&p, &(770..=820), &(490..=602)));
+}
+
+#[test]
 fn painted_miss_cannot_select_through_a_covering_surface() {
     let st = state(vec![unit(1, SIDE_PLAYER, KIND_BASE, 0, 0)]);
     let poses = [pose(1, 100, 100)];
@@ -1280,6 +1295,26 @@ fn support_mode_map_click_emits_once_cancel_clears_without_move() {
 }
 
 #[test]
+fn type_filter_preserves_click_order_and_never_extends_selection() {
+    let mut units: Vec<_> = (1..=5)
+        .map(|id| unit(id, SIDE_PLAYER, KIND_VEHICLE, id as i32, 0))
+        .collect();
+    for u in &mut units {
+        u.type_id = Some(if u.id == 2 { "MINER" } else { "TANK" }.to_string());
+    }
+    let mut input = Input::default();
+    input.replace_selection([3, 2, 1]);
+    assert!(!input.filter_selected_type(&units, 5, false));
+    assert!(input.filter_selected_type(&units, 1, false));
+    assert_eq!(input.selected, [3, 1]);
+    input.replace_selection([3, 2, 1]);
+    assert!(input.filter_selected_type(&units, 3, true));
+    assert_eq!(input.selected, [2]);
+    assert!(input.filter_selected_type(&units, 2, true));
+    assert!(input.selected.is_empty());
+}
+
+#[test]
 fn attack_move_mode_ground_cancel_and_ctrl_shift() {
     let mut input = Input::default();
     let units = vec![
@@ -1296,6 +1331,11 @@ fn attack_move_mode_ground_cancel_and_ctrl_shift() {
 
     // Own mobile selected → AttackMove enters Mode::AttackMove.
     input.selected = vec![1];
+    assert!(input.command(Command::AttackMove, &st).is_none());
+    assert_eq!(input.mode, Mode::AttackMove);
+    assert!(input.command(Command::AttackMove, &st).is_none());
+    assert_eq!(input.mode, Mode::Normal);
+    assert_eq!(input.selected, vec![1]);
     assert!(input.command(Command::AttackMove, &st).is_none());
     assert_eq!(input.mode, Mode::AttackMove);
 

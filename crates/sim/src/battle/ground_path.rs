@@ -385,6 +385,30 @@ impl Battle {
         }
     }
 
+    /// True only if neither infantry nor tracked vehicles can cross between
+    /// these two ground cells. Ignore occupiers and destructible walls. A
+    /// missing grid or an impassable sample is inconclusive, not an island.
+    pub fn separated_by_terrain(&mut self, a: (i32, i32), b: (i32, i32)) -> bool {
+        let Some(grid) = self.ground_path.terrain.as_ref() else {
+            return false;
+        };
+        for speed in [SpeedClass::Foot, SpeedClass::Track] {
+            let ids = self.ground_path.islands.islands(
+                grid,
+                IslandKey {
+                    speed,
+                    infantry: speed == SpeedClass::Foot,
+                    crush_walls: true,
+                },
+            );
+            let island = |(x, y)| TerrainGrid::island_at(ids, grid.width(), x, y, false);
+            if !matches!((island(a), island(b)), (Some(i), Some(j)) if i != j) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Deck flag produced by the last successful [`Self::ground_step`].
     #[inline]
     pub fn last_path_on_bridge(&self) -> bool {

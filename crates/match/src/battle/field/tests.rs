@@ -18,6 +18,19 @@ fn sections(entries: &[(&str, &[(&str, &str)])]) -> Sections {
 }
 
 #[test]
+fn invalid_named_crate_vehicle_does_not_roll_a_different_type() {
+    for (override_id, pool_size) in [("MISSING", 0), ("<none>", 1), ("", 1)] {
+        let rules = Rules::new(&sections(&[
+            ("VehicleTypes", &[("1", "Scout")]),
+            ("Scout", &[("Strength", "80"), ("CrateGoodie", "yes")]),
+            ("CrateRules", &[("UnitCrateType", override_id)]),
+        ]));
+        assert_eq!(rules.crate_unit, None);
+        assert_eq!(rules.crate_candidates.len(), pool_size);
+    }
+}
+
+#[test]
 fn reward_vehicle_binds_the_named_type_and_pays_the_correct_house() {
     let rules = Rules::new(&sections(&[
         ("VehicleTypes", &[("1", "Scout"), ("2", "Heavy")]),
@@ -56,7 +69,7 @@ fn reward_vehicle_binds_the_named_type_and_pays_the_correct_house() {
         kind: PowerupKind::Unit,
         data: 0,
     };
-    session.award_crate_vehicle(grant);
+    session.award_crate_vehicle(grant).unwrap();
     let b = session.battle.as_ref().unwrap();
     assert_eq!(b.units().len(), 2);
     assert_eq!(b.units()[1].hp, 410);

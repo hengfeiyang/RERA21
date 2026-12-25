@@ -103,7 +103,7 @@ fn draw_reference(
         if x > width || y > height {
             continue;
         }
-        c.blit_gain(&art.image, x, y, gain(cell));
+        c.blit_terrain(&art.image, x, y, gain(cell));
         surface.tile_reference(art, x, y, cell.z);
     }
     surface.finish();

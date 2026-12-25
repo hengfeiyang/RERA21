@@ -98,7 +98,7 @@ fn play(case: &str, dir: &Path) {
     );
     let mut game = Game::new(cfg).unwrap();
     game.intro_pending = false;
-    game.commit_skirmish_countries();
+    game.commit_skirmish_countries(None);
     startup::mount_side(&mut game.lib, game.cfg.faction).unwrap();
     let mut focus = (0, 0);
     let mut first = 0;
@@ -191,7 +191,6 @@ fn play(case: &str, dir: &Path) {
     )
     .unwrap();
     let epoch = Instant::now();
-    let mut last = 0;
     let mut score_at = None;
     let mut cleared = false;
     let mut stopped = None;
@@ -203,11 +202,11 @@ fn play(case: &str, dir: &Path) {
     for frame in 0..=320 {
         let now = epoch + Duration::from_millis(25 * frame);
         game.set_capture_time(now);
-        game.pump_clock(now, now, last);
+        game.pump_clock(now);
         canvas.labels.begin();
         let _ = game.frame(25., &mut canvas);
         game.presented();
-        last = game.tick();
+        let last = game.tick();
         if frame == 0 && !sale {
             click(&mut game, first + 3, false);
             assert_eq!(game.input.selected, [first + 3]);

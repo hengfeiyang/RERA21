@@ -1643,6 +1643,22 @@ impl Harvest {
             self.vain_searches.push((step.id, step.side));
         }
 
+        // No local stock. After a full stall, a skirmish opponent can send an
+        // empty truck to the next field, just as a player can order GatherAt.
+        // Keep the ordinary search radius (including zero) for every mission
+        // visit, partial load, player order and campaign worker.
+        let radius = rules.general.mineral.long_scan;
+        if step.side != SIDE_PLAYER
+            && b.skirmish_configured()
+            && radius > 0
+            && self.miner_stuck(step.id, step.tick)
+            && self
+                .select_patch(b, step, radius.saturating_mul(2))
+                .is_some()
+        {
+            return true;
+        }
+
         if let Some(miner) = self.miners.get_mut(&step.id)
             && miner.profile.is_some()
             && !b.worker_order_active(step.id)

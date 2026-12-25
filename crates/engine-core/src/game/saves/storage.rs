@@ -11,9 +11,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 8] = b"R21SAVE\0";
-// Journal replay depends on both the simulation rules and the saved view.
-// Earlier journals may choose a different walking route on open ground.
+// Like upstream v3, fork v6 retains the active camera path and its clock.
+// Older journals still have to pass the replay and state checks.
 const VERSION: u32 = 6;
+const PRE_CAMERA_FORK_VERSION: u32 = 5;
+const PRE_DIFFICULTY_FORK_VERSION: u32 = 4;
+const UPSTREAM_VERSION: u32 = 3;
+const PRE_CAMERA_UPSTREAM_VERSION: u32 = 2;
 const PREFIX: u64 = 32;
 const MAX_HEADER: u32 = 32 * 1024;
 // Cap deserialization of corrupt files independently of the map / actor count.
@@ -32,9 +36,46 @@ pub(super) struct Store {
 
 pub(super) struct Source {
     pub header: Header,
+    has_camera: bool,
     file: File,
     length: u64,
     checksum: u32,
+}
+
+fn decode_header(meta: &[u8], version: u32) -> Result<(Header, bool), String> {
+    if matches!(version, VERSION | PRE_CAMERA_FORK_VERSION) {
+        return Ok((
+            serde_json::from_slice(meta).map_err(|_| BAD)?,
+            version == VERSION,
+        ));
+    }
+    // Upstream records lack the fork's multiplier. A damaged version field
+    // must not turn a current record into an older or upstream one.
+    let mut value: serde_json::Value = serde_json::from_slice(meta).map_err(|_| BAD)?;
+    let fields = value.as_object_mut().ok_or(BAD)?;
+    let has_multiplier = fields
+        .get("setup")
+        .is_some_and(|setup| setup.get("player_multiplier").is_some());
+    if version == PRE_DIFFICULTY_FORK_VERSION {
+        // Upstream v4 already has the camera and mission globals. The
+        // older fork v4 instead recorded the starting cash multiplier.
+        if !has_multiplier && fields.contains_key("mission_globals") {
+            return Ok((serde_json::from_value(value).map_err(|_| BAD)?, true));
+        }
+        if fields.contains_key("difficulty") || !has_multiplier {
+            return Err(BAD.into());
+        }
+        fields.insert(
+            "difficulty".into(),
+            serde_json::json!(crate::config::Difficulty::Normal),
+        );
+    } else if has_multiplier {
+        return Err(VERSION_MISMATCH.into());
+    }
+    Ok((
+        serde_json::from_value(value).map_err(|_| BAD)?,
+        version == UPSTREAM_VERSION,
+    ))
 }
 
 impl Store {
@@ -125,7 +166,15 @@ impl Store {
         if &prefix[..8] != MAGIC {
             return Err(BAD.into());
         }
-        if field(8) != VERSION {
+        let version = field(8);
+        if !matches!(
+            version,
+            VERSION
+                | PRE_CAMERA_FORK_VERSION
+                | PRE_DIFFICULTY_FORK_VERSION
+                | UPSTREAM_VERSION
+                | PRE_CAMERA_UPSTREAM_VERSION
+        ) {
             return Err(VERSION_MISMATCH.into());
         }
         let length = u64::from_le_bytes(prefix[16..24].try_into().unwrap());
@@ -142,9 +191,13 @@ impl Store {
         if crc32fast::hash(&meta) != field(24) {
             return Err(BAD.into());
         }
-        let header: Header = serde_json::from_slice(&meta).map_err(|_| BAD)?;
+        let (mut header, has_camera) = decode_header(&meta, version)?;
         header.validate(&self.profile)?;
+        header.speed = header
+            .speed
+            .clamp(crate::config::MIN_SPEED, crate::config::MAX_SPEED);
         Ok(Source {
+            has_camera,
             file,
             length,
             checksum: field(28),
@@ -227,7 +280,11 @@ impl Source {
         }
         let body: Body = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
         if !body.view.valid(&self.header)
-            || !body.view.script_camera.valid(self.header.tick)
+            || body.view.script_camera.is_some() != self.has_camera
+            || body
+                .view
+                .script_camera
+                .is_some_and(|cam| !cam.valid(self.header.tick))
             || body
                 .view
                 .lines

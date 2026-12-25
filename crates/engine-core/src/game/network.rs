@@ -78,7 +78,7 @@ impl Game {
                 self.cfg.setup.lan_names[p.row].clone_from(&p.name)
             }
             self.cfg.setup.seed = Some(seed);
-            self.queue_menu_load();
+            self.queue_menu_load(None);
         }
     }
     /// Keep ownership of the staged battle until every player has checked in.

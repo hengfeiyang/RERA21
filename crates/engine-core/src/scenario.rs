@@ -278,8 +278,13 @@ fn load_with_roster(
         req.mcv_redeploys = Some(setup.flags[1]);
         site_facings
     };
-    // Skirmish: player and opponent share setup credits. Campaign: scenario funds.
+    // Only the local cash balance is scaled. Keep escort counts, AI grants and
+    // campaign funding independent of the player's skirmish multiplier.
     req.starting_credits = resolve_starting_credits(cfg.campaign, cfg.setup.credits);
+    if cfg.setup.lan_humans == 0 {
+        req.local_player_credits =
+            resolve_starting_credits(cfg.campaign, cfg.setup.player_credits());
+    }
     req.short_game = resolve_short_game(cfg.campaign, cfg.setup.flags);
 
     // Expand the board so every authored / placed cell stays in-bounds.

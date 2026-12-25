@@ -335,7 +335,7 @@ mod tests {
             side: 0,
         };
         c.rect(10, 10, 60, 48, [255; 4]);
-        slot.badges(&mut c, None, Some(5), Some(&face));
+        slot.badges(&mut c, None, Some(5), Some(&face), false);
         let at = |x: usize, y: usize| {
             let start = (y * c.w + x) * 4;
             <[u8; 4]>::try_from(&c.pixels[start..start + 4]).unwrap()

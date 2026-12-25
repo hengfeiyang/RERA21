@@ -438,7 +438,7 @@ impl Hud {
         };
         card.clear(self.touch_theme().0.base);
         draw(self, &mut card, native);
-        self.draw_card_badge(&mut card, native, kind);
+        self.draw_card_badge(&mut card, native, kind, false);
         expand_card(&card, c, Rect::new(cell.x, cell.y, cell.w, cell.h), clip);
         self.touch.as_mut().unwrap().card = Some(card);
     }

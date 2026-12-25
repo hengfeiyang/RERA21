@@ -58,6 +58,7 @@ struct Header {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     content: Option<SaveContent>,
     /// Global variables the mission started from.
+    #[serde(default)]
     mission_globals: u64,
 }
 
@@ -114,7 +115,9 @@ impl Header {
                 .split(['/', '\\'])
                 .any(|s| matches!(s, "." | ".." | ""))
             || self.map.chars().any(char::is_control)
-            || self.speed > crate::config::MAX_SPEED
+            // Older desktop clients stored gears 0 through 9.
+            || self.speed > 9
+            || !(1..=crate::config::MAX_PLAYER_MULTIPLIER).contains(&self.setup.player_multiplier)
             // Even a map entirely occupied by infantry has finite subcells.
             || self.setup.unit_count > 5 * (MAX_MAP_AXIS as u32).pow(2)
             || !crate::config::valid_rows(&self.setup.rows, profile, capacity)
@@ -146,7 +149,8 @@ struct View {
     elapsed: u64,
     paused: bool,
     camera: (i32, i32),
-    script_camera: super::camera::CampaignCamera,
+    // Absent only in journals written before scripted camera paths.
+    script_camera: Option<super::camera::CampaignCamera>,
     bookmarks: [Option<(i32, i32)>; 4],
     follow: Option<u32>,
     groups: [Vec<u32>; 10],
@@ -398,7 +402,7 @@ impl Game {
                 self.hud.paused
             },
             camera: self.cam,
-            script_camera: self.script_cam,
+            script_camera: Some(self.script_cam),
             bookmarks: self.nav.views,
             follow: self.nav.follow,
             groups: self.input.groups.clone(),
@@ -554,7 +558,7 @@ impl Game {
             self.input.sync_live_selection(units, cargo.as_deref());
         }
         self.set_camera(view.camera);
-        self.script_cam = view.script_camera;
+        self.script_cam = view.script_camera.unwrap_or_default();
         self.hud.paused = view.paused;
         self.hud.restore_sidebar(view.sidebar, ui_now);
         self.match_time = MatchTime::restored(view.elapsed);

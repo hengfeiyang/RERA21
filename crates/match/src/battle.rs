@@ -59,7 +59,7 @@ use rera21_parallel as parallel;
 mod reinforcement;
 mod score;
 mod settlement;
-pub use score::SkirmishResult;
+pub use score::{SkirmishOutcome, SkirmishResult};
 pub mod support;
 mod underlay;
 use underlay::FxRoute;
@@ -732,6 +732,10 @@ pub struct StartRequest {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub opening_escorts: Vec<u32>,
+    /// Native local skirmish only. Never accepted from the JSON protocol.
+    /// CPU grants and escort budgets still use the shared starting credits.
+    #[serde(skip)]
+    pub local_player_credits: Option<u32>,
     /// Multi-side skirmish seats. Empty → legacy 0/1 mode; non-empty rejects campaign.
     #[serde(default, rename = "skirmishSeats")]
     pub skirmish_seats: Vec<SkirmishSeat>,
@@ -803,6 +807,7 @@ impl Default for StartRequest {
             opening_refunds: Vec::new(),
             opening_state: None,
             opening_escorts: Vec::new(),
+            local_player_credits: None,
             skirmish_seats: Vec::new(),
             online: false,
             short_game: false,
@@ -1110,6 +1115,20 @@ fn effect_explored(event: &CombatVisual, vision: Option<&VisionState>) -> bool {
     })
 }
 
+/// The last few local pickups survive a batch of simulation ticks until
+/// the next paint. Headless sessions need the same fixed memory bound.
+pub const MAX_CRATE_NOTICES: usize = 4;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CrateReward {
+    pub kind: PowerupKind,
+    /// Actual credits, restored HP or multiplier in thousandths.
+    pub data: i32,
+    /// Picker's rank at the instant of a promotion.
+    pub rank: Option<u8>,
+    pub unit_type: Option<String>,
+}
+
 /// One live battle per match instance. Failed `start` keeps the previous fight.
 pub struct BattleSession {
     humans: BTreeMap<u8, humans::Human>,
@@ -1395,7 +1414,7 @@ impl BattleSession {
 
     /// Push a typed action onto the local skirmish queue.
     pub fn push_action(&mut self, action: actions::PlayerAction) -> bool {
-        self.actions.push(action)
+        !self.skirmish_can_watch() && !self.watching_skirmish() && self.actions.push(action)
     }
 
     /// Drain order feedback pulses for the host HUD / audio.
@@ -1452,7 +1471,7 @@ impl BattleSession {
 
     /// Current local seat, including transitions to observer during a match.
     pub fn local_is_observer(&self) -> bool {
-        self.settlement.players().seat(self.actor()).observer
+        self.settlement.players().seat(self.actor()).observer || self.watching_skirmish()
     }
 
     /// Observe-game promotion for `side`.
@@ -1502,6 +1521,19 @@ impl BattleSession {
             .as_ref()
             .and_then(|battle| battle.selection_cost(id))
             .unwrap_or_default()
+    }
+
+    /// Local infiltration bonus for a producer or its newly trained units.
+    /// Alternate cameo artwork can include classes that do not receive training.
+    pub fn veteran_production(&self, type_id: &str) -> bool {
+        if self.factory.veteran_types() == 0 {
+            return false;
+        }
+        self.rules.as_ref().is_some_and(|rules| {
+            rules
+                .get(type_id)
+                .is_some_and(|t| self.factory.veteran_production(rules, t))
+        })
     }
 
     /// Map experience to the order used by rank navigation (highest first).
@@ -1942,7 +1974,7 @@ impl BattleSession {
     /// ally can win, but the defeated player still observes the closing turns.
     pub fn observing_skirmish_defeat(&self) -> bool {
         self.mission.is_none()
-            && self.settlement.announcement().is_some()
+            && (self.settlement.announcement().is_some() || self.watching_skirmish())
             && self.settlement.defeated(self.local_side)
     }
 
@@ -2526,6 +2558,11 @@ impl BattleSession {
 
     pub fn live_crates(&self) -> &[rera21_sim::battle::FieldCrate] {
         self.battle.as_ref().map_or(&[], |b| b.field_crates())
+    }
+
+    /// Local presentation only. Draining does not consume combat visuals.
+    pub fn drain_crate_rewards(&mut self) -> impl Iterator<Item = CrateReward> + '_ {
+        self.bindings.crate_rewards.drain(..)
     }
 
     pub fn bridge_overlay(&self, x: i32, y: i32) -> Option<(u16, u8, bool)> {
@@ -3274,7 +3311,11 @@ impl BattleSession {
             &request,
             Request::Start(_) | Request::Step { .. } | Request::State {}
         );
-        if !allow_when_locked && self.mission.as_ref().is_some_and(Mission::input_locked) {
+        if !allow_when_locked
+            && (self.skirmish_can_watch()
+                || self.watching_skirmish()
+                || self.mission.as_ref().is_some_and(Mission::input_locked))
+        {
             return BattleResponse::error("input_locked");
         }
         match request {
@@ -3612,11 +3653,17 @@ impl BattleSession {
                 req.starting_credits.unwrap_or(SKIRMISH_ECONOMY_CREDITS)
             };
             start_credits = credits;
-            prepared.set_economy(credits.saturating_add(refunds[0]));
+            let player_credits = if req.campaign {
+                credits
+            } else {
+                req.local_player_credits.unwrap_or(credits)
+            };
+            prepared.set_economy(player_credits.saturating_add(refunds[0]));
             factory.refresh(&prepared, rules_ref, &unit_meta);
         }
 
         // Skirmish only: enabled flag + rules.
+        // Every AI starts from the shared base and applies its own difficulty grant.
         // Base AI (hold-and-fire) uses the same gate; campaign / no-rules stay off.
         // Multi-seat: one Opponent per computer side, ascending side order.
         let opponents = if !req.campaign && req.skirmish_ai && rules.is_some() {
@@ -4302,6 +4349,7 @@ impl BattleSession {
         drop(self.drain_structure_announcements());
         drop(self.drain_bridge_repairs());
         drop(self.drain_sale_cues());
+        self.bindings.crate_rewards.clear();
         self.finish_feedback_frame();
         self.battle.as_ref().is_some_and(|b| b.tick_count() == end)
     }
@@ -5250,6 +5298,9 @@ impl BattleSession {
                 }
             }
         }
+        if self.mission.is_none() && battle.skirmish_configured() {
+            self.feedback.note_base_damage(battle);
+        }
         let vision = self.vision.as_ref();
         for (drop, _) in self.support.released_at(battle.tick_count()) {
             if support::Support::visible_descent(drop, battle, vision) {
@@ -5545,9 +5596,11 @@ impl BattleSession {
     }
 
     fn campaign_ended(&self) -> bool {
-        self.battle
-            .as_ref()
-            .is_some_and(|battle| battle.winner().is_some())
+        self.skirmish_can_watch()
+            || self
+                .battle
+                .as_ref()
+                .is_some_and(|battle| battle.winner().is_some())
     }
 
     /// End the battle once the declared result has been savoured.
@@ -7470,16 +7523,44 @@ impl BattleSession {
             if let Some(seat) = self.settlement.players_mut().seat_mut(grant.side) {
                 seat.crates_picked = seat.crates_picked.saturating_add(1);
             }
-            match grant.kind {
-                PowerupKind::Unit => self.award_crate_vehicle(grant),
-                PowerupKind::Icbm => {
-                    let house = self
-                        .battle
-                        .as_ref()
-                        .and_then(|b| b.mission_house(grant.picker));
-                    self.support.gift_icbm_missile((grant.side, house));
+            let mut kind = grant.kind;
+            let mut data = grant.data;
+            let mut unit_type = None;
+            if kind == PowerupKind::Unit {
+                match self.award_crate_vehicle(grant) {
+                    Ok(index) if grant.side == SIDE_PLAYER => {
+                        unit_type = self
+                            .rules
+                            .as_ref()
+                            .and_then(|r| r.get_by_index(index))
+                            .map(|t| t.id.clone());
+                    }
+                    Ok(_) => {}
+                    Err(credits) => {
+                        kind = PowerupKind::Money;
+                        data = credits;
+                    }
                 }
-                _ => {}
+            }
+            if kind == PowerupKind::Icbm {
+                let house = self
+                    .battle
+                    .as_ref()
+                    .and_then(|b| b.mission_house(grant.picker));
+                self.support.gift_icbm_missile((grant.side, house));
+            }
+            if grant.side == SIDE_PLAYER {
+                let rank = (kind == PowerupKind::Veteran).then(|| self.unit_rank(grant.picker));
+                let queue = &mut self.bindings.crate_rewards;
+                if queue.len() == MAX_CRATE_NOTICES {
+                    queue.pop_front();
+                }
+                queue.push_back(CrateReward {
+                    kind,
+                    data,
+                    rank,
+                    unit_type,
+                });
             }
         }
         self.bindings.grant_scratch.clear();

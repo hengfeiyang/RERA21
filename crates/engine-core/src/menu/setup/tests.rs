@@ -336,7 +336,10 @@ fn dropdown_country_and_start_conflict_write_config() {
     assert!(panel.grip.is_some());
     assert!(panel.arrow.is_some());
     assert!(panel.arrow_press.is_some());
-    assert_eq!(CPU_LABELS[1], "簡單的敵人");
+    assert_eq!(
+        &CPU_LABELS[1..],
+        &["簡單的敵人", "中等的敵人", "冷酷的敵人"]
+    );
     assert_eq!(FLAG_LABELS[4], "於盟友建造場旁建造");
     assert_eq!(SLIDER_LABELS[2], "部隊數");
 
@@ -376,9 +379,9 @@ fn dropdown_country_and_start_conflict_write_config() {
     assert_eq!(country_dropdown_len("yuri"), 11);
     assert_eq!(country_dropdown_len("ra2"), 10);
 
-    // Grip right edge never past 480; runtime paint must fit "10000" in the value box.
+    // The grip fits within the track, with room for five credit digits.
     let gx = slider_grip_x(1.0, 10);
-    assert!(gx - 5 + 10 <= SLIDER_GRIP_RIGHT);
+    assert!(gx + 5 <= SLIDER_X1);
     cfg.setup.credits = 10_000;
     let mut value_canvas = logic_canvas();
     panel.draw(&mut value_canvas, &cfg, 4, (0, 0));
@@ -435,8 +438,8 @@ fn skirmish_sliders_follow_profile_bounds_and_retain_player_choices() {
     }
     assert_eq!(slider_position(260, 8, 512), 0.5);
     assert!(panel.pointer("down", SLIDER_X0, SLIDER_YS[1], &mut cfg, 2));
-    assert!(panel.pointer("move", SLIDER_X0 + 1, SLIDER_YS[1], &mut cfg, 2));
-    assert!(panel.pointer("up", SLIDER_X0 + 1, SLIDER_YS[1], &mut cfg, 2));
+    assert!(panel.pointer("move", TRACK_START + 2, SLIDER_YS[1], &mut cfg, 2));
+    assert!(panel.pointer("up", TRACK_START + 2, SLIDER_YS[1], &mut cfg, 2));
     let mut reopened = Panel::new(&lib);
     reopened.prepare(&mut cfg, &[]);
     assert_eq!((cfg.setup.unit_count, cfg.setup.credits), (512, 2_250));
@@ -447,14 +450,38 @@ fn skirmish_sliders_follow_profile_bounds_and_retain_player_choices() {
     restored.setup.unit_count = 299;
     restored.setup.credits = 8_000;
     restored.setup.seed = Some(17);
-    restored.speed = 7;
+    restored.speed = 5;
     reopened.prepare(&mut restored, &[]);
     assert_eq!(
         (restored.setup.unit_count, restored.setup.credits),
         (299, 8_000)
     );
-    assert_eq!((restored.setup.seed, restored.speed), (Some(17), 7));
+    assert_eq!((restored.setup.seed, restored.speed), (Some(17), 5));
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stock_credit_range_keeps_default_and_respects_map_limits() {
+    let base = map_dialog(
+        b"[MultiplayerDialogSettings]\nMinMoney=5000\nMoney=10000\nMaxMoney=10000\nMoneyIncrement=100",
+    )
+    .unwrap();
+    let mp = dialog_rules(Some(&base), &[]);
+    assert_eq!(
+        (mp.min_money, mp.money, mp.max_money),
+        (5_000, 10_000, 20_000)
+    );
+    for amount in (5_000..=20_000).step_by(100) {
+        let x = slider_grip_x(slider_position(amount, mp.min_money, mp.max_money), 12);
+        assert_eq!(
+            slider_value(x, mp.min_money, mp.max_money, mp.money_increment),
+            amount
+        );
+    }
+    for limit in [5_000, 7_500, 10_000, 35_000] {
+        let rows = [("maxmoney".into(), limit.to_string())];
+        assert_eq!(dialog_rules(Some(&base), &rows).max_money, limit);
+    }
 }
 
 #[test]
@@ -481,6 +508,31 @@ fn skirmish_sliders_handle_zero_fixed_and_wide_ranges() {
 }
 
 #[test]
+fn multiplier_buttons_only_change_local_starting_cash() {
+    let root = temp_root("multiplier");
+    let lib = open_lib(&root);
+    let mut cfg = base_cfg(&root);
+    let mut panel = Panel::new(&lib);
+    panel.prepare(&mut cfg, &[]);
+    cfg.setup.rows[1].cpu = 3;
+    let mut expected = cfg.setup.clone();
+    assert_eq!(cfg.setup.player_multiplier, 1);
+    assert_eq!(cfg.setup.player_credits(), 10_000);
+    for m in [5, 4, 3, 2, 1] {
+        let (x, y, w, h) = multiplier_rect(m);
+        assert!(panel.pointer("down", x + w / 2, y + h / 2, &mut cfg, 2));
+        expected.player_multiplier = m;
+        assert_eq!(cfg.setup, expected);
+        assert_eq!(cfg.setup.player_credits(), 10_000 * u32::from(m));
+    }
+    assert_eq!(multiplier_at((0, 0)), None);
+    cfg.setup.credits = u32::MAX;
+    cfg.setup.player_multiplier = 5;
+    assert_eq!(cfg.setup.player_credits(), u32::MAX);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn checkboxes_and_sliders_update_unique_config() {
     let root = temp_root("checks-sliders");
     let lib = open_lib(&root);
@@ -499,23 +551,29 @@ fn checkboxes_and_sliders_update_unique_config() {
     assert!(panel.pointer("down", cx + 2, cy + 2, &mut cfg, 2));
     assert!(!cfg.setup.flags[4]);
 
-    // Click left end of speed track → 0; drag to right → 9; release past edge keeps max.
+    // Both ends and all intermediate positions map to the same six gears as the HUD.
+    for i in 0..=5 {
+        let x = SLIDER_X0 + i * (SLIDER_X1 - SLIDER_X0) / 5;
+        assert!(panel.pointer("down", x, SLIDER_YS[0], &mut cfg, 2));
+        assert!(panel.pointer("up", x, SLIDER_YS[0], &mut cfg, 2));
+        assert_eq!(cfg.speed, 1 + i as u32);
+    }
     assert!(panel.pointer("down", SLIDER_X0, SLIDER_YS[0], &mut cfg, 2));
-    assert_eq!(cfg.speed, 0);
+    assert_eq!(cfg.speed, 1);
     assert!(panel.pointer("move", SLIDER_X1, SLIDER_YS[0], &mut cfg, 2));
-    assert_eq!(cfg.speed, 9);
+    assert_eq!(cfg.speed, 6);
     assert!(panel.pointer("move", SLIDER_X1 + 40, SLIDER_YS[0] - 80, &mut cfg, 2));
-    assert_eq!(cfg.speed, 9);
+    assert_eq!(cfg.speed, 6);
     assert!(panel.pointer("up", SLIDER_X1 + 40, SLIDER_YS[0] - 80, &mut cfg, 2));
     assert!(panel.drag.is_none());
-    assert_eq!(cfg.speed, 9);
+    assert_eq!(cfg.speed, 6);
 
     // Inclusive ends: click SLIDER_X0 / SLIDER_X1 directly for min / max credits.
     assert!(panel.pointer("down", SLIDER_X0, SLIDER_YS[1], &mut cfg, 2));
     assert_eq!(cfg.setup.credits, 5_000);
     assert!(panel.pointer("up", SLIDER_X0, SLIDER_YS[1], &mut cfg, 2));
     assert!(panel.pointer("down", SLIDER_X1, SLIDER_YS[1], &mut cfg, 2));
-    assert_eq!(cfg.setup.credits, 10_000);
+    assert_eq!(cfg.setup.credits, 20_000);
     assert!(panel.pointer("up", SLIDER_X1, SLIDER_YS[1], &mut cfg, 2));
 
     assert!(panel.pointer("down", SLIDER_X0, SLIDER_YS[2], &mut cfg, 2));

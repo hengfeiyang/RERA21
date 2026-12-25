@@ -78,6 +78,21 @@ impl Game {
         // Releases always consume the original stroke, even if a modifier was
         // released first. Entering the lock has already cleared earlier presses.
         let locked = down && self.mission_locked();
+        if down
+            && self.watching()
+            && !matches!(
+                self.bindings.lookup(chord),
+                Some((
+                    Command::Speed(_)
+                        | Command::Pan(_)
+                        | Command::CenterOnRadarEvent
+                        | Command::ScreenCapture,
+                    _
+                ))
+            )
+        {
+            return;
+        }
         let now = self.hud.ui_now();
         let slot = &mut self.held.strokes[chord.index()];
         let stroke = if down {
@@ -201,7 +216,12 @@ impl Game {
                 }
             }
             CenterOnRadarEvent => {
-                if let (Some((x, y)), Some(land)) = (self.hud.last_alert(), self.land.as_ref()) {
+                let target = if self.watching() {
+                    self.strip.last_fight()
+                } else {
+                    self.hud.last_alert()
+                };
+                if let (Some((x, y)), Some(land)) = (target, self.land.as_ref()) {
                     self.nav.follow = None;
                     self.center_world(land.world(x, y));
                 }

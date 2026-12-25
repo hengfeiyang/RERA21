@@ -3,6 +3,17 @@
 use super::{BattleSession, settlement::Settlement};
 use rera21_sim::battle::{Battle, ScoreEvent};
 
+/// What the local player should see and hear. The legacy result code can
+/// be zero when a surviving ally is still fighting after our elimination.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum SkirmishOutcome {
+    Victory,
+    Defeat,
+    Eliminated,
+    Stalemate,
+    Observer,
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct SkirmishResult {
     pub side: u8,
@@ -14,6 +25,36 @@ pub struct SkirmishResult {
 }
 
 impl Settlement {
+    pub(super) fn local_outcome(&self, battle: &Battle, viewer: u8) -> Option<SkirmishOutcome> {
+        if self.interim_standings() {
+            return Some(SkirmishOutcome::Eliminated);
+        }
+        let result = self.announcement().or_else(|| battle.winner())?;
+        let result = if viewer == 0 {
+            result
+        } else {
+            self.result_for(battle, viewer)
+        };
+        let players = self.players();
+        if players.order().is_empty() {
+            return None;
+        }
+        if players.stalemate().force_defeat_now() {
+            return Some(SkirmishOutcome::Stalemate);
+        }
+        if players.seat(viewer).observer || self.watching() {
+            return Some(SkirmishOutcome::Observer);
+        }
+        if self.defeated(viewer) && self.hostility_remains(battle) {
+            return Some(SkirmishOutcome::Eliminated);
+        }
+        Some(if result == 0 {
+            SkirmishOutcome::Victory
+        } else {
+            SkirmishOutcome::Defeat
+        })
+    }
+
     pub(super) fn collect_scores(&mut self, battle: &mut Battle) {
         let players = self.players_mut();
         for event in battle.drain_score_events() {
@@ -48,7 +89,7 @@ impl Settlement {
                 let seat = players.seat(side);
                 SkirmishResult {
                     side,
-                    won: !self.defeated(side),
+                    won: !self.interim_standings() && !self.defeated(side),
                     killed: seat.units_killed(),
                     lost: seat.units_lost(),
                     built: seat.units_built(),
@@ -62,6 +103,39 @@ impl Settlement {
 }
 
 impl BattleSession {
+    /// Local, single-human skirmishes only. No effect on the wire protocol,
+    /// campaigns, two-seat games, or the outcome of any active combatant.
+    pub fn enable_skirmish_spectating(&mut self) {
+        if self.mission.is_none() && !self.campaign_ended() {
+            self.settlement.enable_spectating();
+        }
+    }
+
+    pub fn skirmish_can_watch(&self) -> bool {
+        self.settlement.interim_standings()
+    }
+
+    pub fn watching_skirmish(&self) -> bool {
+        self.settlement.watching()
+    }
+
+    /// Keep eliminated rows in their original slots while watching.
+    pub fn watched_side_active(&self, side: u8) -> bool {
+        self.watching_skirmish() && self.settlement.players().seat(side).is_combatant()
+    }
+
+    /// Pause on the current standings or resume from the very same tick.
+    pub fn set_skirmish_watching(&mut self, live: bool) -> bool {
+        self.battle.as_ref().is_some_and(|b| b.winner().is_none())
+            && self.settlement.set_watching(live)
+    }
+
+    /// The announcement and the final results screen share this verdict.
+    pub fn skirmish_outcome(&self) -> Option<SkirmishOutcome> {
+        self.settlement
+            .local_outcome(self.battle.as_ref()?, self.local_side)
+    }
+
     /// A decided skirmish still runs its final animation turns before scoring.
     pub fn skirmish_announcement(&self) -> Option<u8> {
         self.settlement
@@ -102,9 +176,11 @@ impl BattleSession {
             .units_killed()
     }
 
-    /// No campaign or provisional scores. Repeated reads do not draw bonuses.
+    /// Final scores or the local intermission. Repeated reads never draw bonuses.
     pub fn skirmish_results(&self) -> Option<Vec<SkirmishResult>> {
-        self.battle.as_ref()?.winner()?;
+        if !self.skirmish_can_watch() {
+            self.battle.as_ref()?.winner()?;
+        }
         (!self.settlement.players().order().is_empty()).then(|| {
             let mut rows = self.settlement.standings();
             for row in &mut rows {

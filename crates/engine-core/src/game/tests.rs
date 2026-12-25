@@ -74,18 +74,15 @@ fn fixed_capture_clock_uses_frame_time_and_excludes_the_menu() {
 }
 
 #[test]
-fn uncapped_turns_return_to_the_scene_before_the_next_step() {
+fn fastest_speed_waits_for_the_next_tick() {
     let mut clock = LocalPace::default();
-    assert!(!clock.free_running());
-    clock.set_local_speed(crate::config::MAX_SPEED);
-    assert!(clock.free_running());
+    clock.set_local_speed(MAX_SPEED);
     let now = Instant::now();
-    for _ in 0..100 {
-        let (count, next) = clock.poll(now, turn_budget(true, MAX_STEP_BATCH));
-        assert_eq!((count, next), (1, now));
-    }
-    assert_eq!(turn_budget(true, 0), 0);
-    assert_eq!(turn_budget(false, MAX_STEP_BATCH), MAX_STEP_BATCH);
+    let (count, next) = clock.poll(now, MAX_STEP_BATCH);
+    assert_eq!(count, 0);
+    assert!(next > now);
+    assert_eq!(clock.poll(now, MAX_STEP_BATCH), (0, next));
+    assert_eq!(clock.poll(next, MAX_STEP_BATCH).0, 1);
 }
 
 #[test]
@@ -150,32 +147,23 @@ fn held_camera_moves_by_elapsed_time_at_multiple_refresh_rates() {
 
 #[test]
 fn pending_order_gets_a_frame_even_during_catch_up() {
-    for free in [false, true] {
-        let mut age = 0;
-        loop {
-            let batch = turn_budget(free, steps_before_feedback(age));
-            if batch == 0 {
-                break;
-            }
-            age += batch;
-            if age == 1 {
-                assert!(steps_before_feedback(age) > 0);
-            }
-            assert!(age < target_lines::SHOW_TICKS);
-        }
-        assert_eq!(age, target_lines::SHOW_TICKS - 1);
-        assert_eq!(steps_before_feedback(age - 2), 2);
+    let mut age = 0;
+    while steps_before_feedback(age) != 0 {
+        age += steps_before_feedback(age);
+        assert!(age < target_lines::SHOW_TICKS);
     }
+    assert_eq!(age, target_lines::SHOW_TICKS - 1);
+    assert_eq!(steps_before_feedback(age - 2), 2);
 }
 
 #[test]
 fn feedback_frame_leaves_the_simulation_debt_intact() {
     use std::time::Duration;
     let mut clock = LocalPace::default();
-    clock.set_local_speed(8);
+    clock.set_local_speed(MAX_SPEED);
     let start = Instant::now();
     assert_eq!(clock.poll(start, MAX_STEP_BATCH).0, 0);
-    let overdue = start + Duration::from_millis(260);
+    let overdue = start + Duration::from_millis(1300);
     let mut steps = 0;
     loop {
         let batch = steps_before_feedback(steps);
@@ -188,7 +176,7 @@ fn feedback_frame_leaves_the_simulation_debt_intact() {
         steps += n;
     }
     assert_eq!(steps, target_lines::SHOW_TICKS - 1);
-    let after_paint = overdue + Duration::from_millis(10);
+    let after_paint = overdue + Duration::from_millis(50);
     loop {
         let (n, next) = clock.poll(after_paint, MAX_STEP_BATCH);
         steps += n;
@@ -298,13 +286,13 @@ fn bar_clicks_are_independent_of_bindings() {
 }
 
 #[test]
-fn local_speed_max_is_nine() {
-    assert_eq!(MAX_SPEED, 9);
+fn local_speed_clamps_both_ends() {
     let mut clock = LocalPace::default();
+    assert_eq!(clock.speed(), 4);
+    clock.set_local_speed(0);
+    assert_eq!(clock.speed(), 1);
     clock.set_local_speed(9);
-    assert_eq!(clock.speed(), 9);
-    clock.set_local_speed(MAX_SPEED + 1);
-    assert_eq!(clock.speed(), 9);
+    assert_eq!(clock.speed(), 6);
 }
 
 #[test]
@@ -988,6 +976,14 @@ fn interactive_skirmish_seed_restores_then_rearms_for_rematch() {
     cfg.setup.seed = lobby_seed;
     assert_eq!(cfg.setup.seed, None);
     assert_eq!(cfg.setup.rows[1].country, crate::config::RANDOM_COUNTRY);
+
+    // Retry replays the same random picks, without pinning later starts.
+    cfg.ensure_recordable_skirmish_seed(first_seed);
+    assert_eq!(
+        cfg.setup.resolve_random_countries(cfg.match_seed(), count),
+        first
+    );
+    cfg.setup.seed = lobby_seed;
 
     // Rematch on the same map gets a new recordable seed.
     cfg.ensure_recordable_skirmish_seed(fresh_skirmish_seed());

@@ -549,12 +549,21 @@ impl Rules {
                 .filter(|t| t.kind == 1)
                 .map(|t| t.index)
         };
-        let crate_unit = lookup
+        let fixed = lookup
             .value("CrateRules", "UnitCrateType")
-            .and_then(vehicle);
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && !s.eq_ignore_ascii_case("none")
+                    && !s.eq_ignore_ascii_case("<none>")
+            });
+        let crate_unit = fixed.and_then(vehicle);
         let mut seen = BTreeSet::new();
+        // A broken explicit override pays the cash replacement instead
+        // of drawing a random unit from a different pool.
         let crate_candidates = lookup
             .get("VehicleTypes")
+            .filter(|_| fixed.is_none() || crate_unit.is_some())
             .unwrap_or_default()
             .iter()
             .filter_map(|(_, name)| {

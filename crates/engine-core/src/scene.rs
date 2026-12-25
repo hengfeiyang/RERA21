@@ -478,7 +478,6 @@ fn selection_index(ids: &[u32]) -> Cow<'_, [u32]> {
 /// depth order through compositing, even when an elevated bar projects over fog.
 struct UnitMark {
     at: (i32, i32),
-    infantry: bool,
     rank: u8,
 }
 
@@ -496,7 +495,6 @@ impl UnitMark {
         let (rank, age) = session.rank_insignia(unit)?;
         let mark = Self {
             at: (pose.x, pose.y),
-            infantry: unit.kind == KIND_INFANTRY,
             rank,
         };
         Some((mark, age))
@@ -504,7 +502,8 @@ impl UnitMark {
 }
 
 enum StatusMark {
-    Rank(UnitMark),
+    Rank(UnitMark, i32),
+    Training((i32, i32), (i32, i32, i32)),
     Wrench { center: (i32, i32), frame: usize },
 }
 
@@ -708,6 +707,7 @@ fn draw_units<'a>(
     let mut walls = std::mem::take(&mut decks.scenery);
     let mut hover = HoverPick::new(input, c.field_size());
     hover.point = hover.point.filter(|&pt| !fog.obscures_pick(cam, pt));
+    let mut parachute = None;
     if let (Some((x, y)), Some(session)) = (hover.point, session) {
         let (wx, wy) = crate::game::screen_to_world(cam, x, y);
         hover.surface = land.pointer_cell(wx, wy, session);
@@ -769,7 +769,10 @@ fn draw_units<'a>(
             && let Some((mark, age)) = session.and_then(|s| UnitMark::from_visible(s, unit, pose))
         {
             flash = flash.max(art.pips.highlight(age));
-            markers.status.push(StatusMark::Rank(mark));
+            let baseline = art
+                .pips
+                .strip_baseline(pose.y, unit.kind, unit_type_id_ref(unit));
+            markers.status.push(StatusMark::Rank(mark, baseline));
         }
         // Product already painted between factory door layers (any depth order).
         if door_skip.contains(&unit.id) {
@@ -779,7 +782,20 @@ fn draw_units<'a>(
         // The descent pass owns this passenger's body and shadow. Retain
         // the projected hit target without painting a second flying sprite.
         if descending && (unit.kind == KIND_INFANTRY || unit.side == SIDE_PLAYER) {
-            hover.ground_from(index, order, (1, 1), (pose.x, pose.y));
+            if land.in_playable(unit.x, unit.y) {
+                if unit.kind == KIND_INFANTRY && unit.player_commands() {
+                    // The descent pass paints over ground units. As in the
+                    // input scan, prefer the newest overlapping passenger.
+                    if hover
+                        .point
+                        .is_some_and(|(x, y)| crate::input::parachute_hit(pose, x, y))
+                    {
+                        parachute = parachute.max(Some(unit.id));
+                    }
+                } else {
+                    hover.ground_from(index, order, (1, 1), (pose.x, pose.y));
+                }
+            }
             continue;
         }
 
@@ -1006,6 +1022,12 @@ fn draw_units<'a>(
                     frame: crate::pips::wrench_frame(tick, art.animation_speed),
                 });
             }
+            if unit.side == SIDE_PLAYER && unit.hp > 0 && game.veteran_production(type_id) {
+                markers.status.push(StatusMark::Training(
+                    (pose.x, pose.y),
+                    art.building_shape(type_id),
+                ));
+            }
         }
     }
 
@@ -1039,6 +1061,7 @@ fn draw_units<'a>(
             && unit_sprite(lib, art, view, poses, unit, pose, (uniform, None))
                 .is_some_and(|(img, ox, oy)| sprite_body_hit(img, ox, oy, pose.x, pose.y, x, y))
     });
+    markers.hover = parachute.or(markers.hover);
     markers
 }
 
@@ -1124,7 +1147,11 @@ fn finish_world(
 ) {
     for mark in &markers.status {
         match mark {
-            StatusMark::Rank(mark) => art.pips.draw_rank(c, mark.at, mark.infantry, mark.rank),
+            StatusMark::Training(at, shape) => crate::pips::draw_factory_star(c, *at, *shape),
+            StatusMark::Rank(mark, baseline) => {
+                let count = if mark.rank == 2 { 3 } else { mark.rank };
+                art.pips.draw_stars_at(c, mark.at.0, *baseline, count);
+            }
             StatusMark::Wrench { center, frame } => art.pips.draw_wrench(c, *center, *frame),
         }
     }
@@ -1132,6 +1159,7 @@ fn finish_world(
         return;
     }
     let mut badges = groups::Badges::default();
+    let mut labels = groups::LabelSpacing::default();
     for (index, (pose, unit)) in markers.order.iter().enumerate() {
         if markers.order.indices[index].shrouded() {
             continue;
@@ -1152,6 +1180,9 @@ fn finish_world(
         } else {
             let badge = slot
                 .filter(|_| unit.player_commands() && !unit.sortie)
+                .filter(|_| {
+                    markers.hover == Some(unit.id) || labels.claim(unit.kind, slot, pose.x, pose.y)
+                })
                 .and_then(|number| badges.image(number, art.group_color(session, unit)?));
             art.pips.draw_unit(
                 c,

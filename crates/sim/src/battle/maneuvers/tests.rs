@@ -51,6 +51,135 @@ fn unarmed_mobile() -> UnitSpec {
 }
 
 #[test]
+fn explicit_assault_orders_do_not_enable_passive_acquisition() {
+    let mut b = Battle::new(
+        20,
+        6,
+        vec![
+            u(1, SIDE_PLAYER, KIND_BASE, 1, 1),
+            u(2, SIDE_ENEMY, KIND_TANK, 17, 1),
+            u(3, SIDE_PLAYER, KIND_TANK, 9, 1),
+        ],
+        open_map(20, 6),
+    );
+    assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 0), (SIDE_ENEMY, 0)]));
+    b.manage_skirmish_end();
+    assert!(b.configure(2, armed(5, 20, 3)));
+    assert!(b.configure_guard(2, 0, true));
+    assert!(!b.can_ai_attack_move(SIDE_ENEMY, 2));
+    assert_eq!(b.ai_attack_move_for(SIDE_ENEMY, &[2], 3, 1), 0);
+    // A closer but distant mobile unit must not be tracked through fog.
+    assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+    assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+    assert_eq!(b.ai_attack_move_for(SIDE_ENEMY, &[2], 3, 1), 0);
+    assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+    assert!(b.agents[1].no_passive);
+}
+
+#[test]
+fn an_idle_assault_can_finish_a_passive_structure_but_cannot_attack_a_decoy_or_ally() {
+    let mut b = Battle::new(
+        14,
+        4,
+        vec![
+            u(1, SIDE_PLAYER, KIND_BASE, 1, 1),
+            u(2, SIDE_ENEMY, KIND_TANK, 5, 1),
+            u(3, 4, KIND_BASE, 6, 1),
+            u(4, SIDE_PLAYER, KIND_BASE, 5, 2),
+        ],
+        open_map(14, 4),
+    );
+    assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 1), (SIDE_ENEMY, 2), (4, 2)]));
+    b.manage_skirmish_end();
+    b.set_base_ai(true);
+    assert!(b.reserve_structure(1, 3, 2));
+    b.agents[0].search.harmless = true;
+    b.agents[3].search.barred = true;
+    assert!(b.configure(2, armed(5, 20, 3)));
+    assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, 4, 5));
+    assert!(!b.auto_candidate(b.index_of(1).unwrap()));
+    // Sight reaches the edge of the foundation but not its anchor.
+    assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 2));
+    assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+    assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 2));
+    let hp = b.units[0].hp;
+    for _ in 0..12 {
+        b.tick();
+    }
+    assert!(b.units[0].hp < hp);
+}
+
+#[test]
+fn an_assault_advances_to_a_distant_base_without_tracking_hidden_or_remote_mobiles() {
+    let mut b = Battle::new(
+        20,
+        3,
+        vec![
+            u(1, SIDE_PLAYER, KIND_TANK, 9, 0),
+            u(2, SIDE_ENEMY, KIND_TANK, 0, 0),
+            u(3, SIDE_PLAYER, KIND_BASE, 17, 0),
+        ],
+        open_map(20, 3),
+    );
+    assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 1), (SIDE_ENEMY, 2)]));
+    assert!(b.configure(2, armed(4, 20, 3)));
+    assert!(b.configure_abilities(
+        1,
+        crate::battle::UnitAbilityBind {
+            cloakable: true,
+            ..Default::default()
+        }
+    ));
+    b.tick_abilities();
+    assert!(b.is_cloaked(1));
+    b.agents[2].search.barred = true;
+    assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 10));
+    assert!(b.detection_uncloak(1));
+    assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 5));
+    b.agents[2].search.barred = false;
+    b.agents[2].search.harmless = true;
+    assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 5));
+    // The occupied anchor is resolved to an adjacent formation cell.
+    let Maneuver::Advance { x, y } = b.agents[1].maneuver else {
+        panic!("expected an advance")
+    };
+    assert_eq!(super::chebyshev(x, y, 17, 0), 1);
+}
+
+#[test]
+fn assault_reconsiders_a_runaway_contact_only_after_it_leaves_sight_and_range() {
+    let mut b = Battle::new(
+        30,
+        4,
+        vec![
+            u(1, SIDE_PLAYER, KIND_TANK, 3, 1),
+            u(2, SIDE_ENEMY, KIND_TANK, 1, 1),
+            u(3, SIDE_PLAYER, KIND_BASE, 18, 1),
+        ],
+        open_map(30, 4),
+    );
+    assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 1), (SIDE_ENEMY, 2)]));
+    assert!(b.configure(2, armed(8, 20, 3)));
+    assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+    assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+    assert!(!b.can_ai_attack_move(SIDE_ENEMY, 2));
+
+    b.units[0].x = 8;
+    b.rebuild_occupancy();
+    assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+    assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+    b.units[0].x = 27;
+    b.rebuild_occupancy();
+    assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+    let advance @ Maneuver::Advance { x, y } = b.agents[1].maneuver else {
+        panic!("the attacker should return to the base assault");
+    };
+    assert_eq!(super::chebyshev(x, y, 18, 1), 1);
+    assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+    assert_eq!(b.agents[1].maneuver, advance);
+}
+
+#[test]
 fn ai_wave_shoots_en_route_ignores_ally_and_resumes_its_formation() {
     let mut defender = u(1, SIDE_PLAYER, KIND_INFANTRY, 4, 0);
     defender.hp = 40;

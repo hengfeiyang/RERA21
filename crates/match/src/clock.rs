@@ -14,6 +14,12 @@ const DEFAULT_LEVEL: u32 = 6;
 const SHARED_MAX_LEVEL: u32 = 8;
 const LOCAL_MAX_LEVEL: u32 = 9;
 
+/// Convert a local playback gear to simulation steps per real second.
+/// Hosts may expose a subset of these gears without duplicating the rates.
+pub fn playback_hz(level: u32) -> u32 {
+    SPEED_HZ[level.min(LOCAL_MAX_LEVEL) as usize]
+}
+
 /// Deterministic wall-delta accumulator. Speed only remaps real time onto ticks.
 #[derive(Debug)]
 pub struct BattleClock {
@@ -54,7 +60,7 @@ impl BattleClock {
     }
 
     pub fn hz(&self) -> u32 {
-        SPEED_HZ[self.level as usize]
+        playback_hz(self.level)
     }
 
     /// Discard all pending ticks and the interpolation phase, keeping speed.

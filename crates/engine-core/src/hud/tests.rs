@@ -540,9 +540,9 @@ fn speed_slider_and_explicit_abort_confirmation() {
         let _ = click(&mut hud, &mut speed, x, y);
     }
     assert_eq!(hud.panel.page, PanelPage::Controls);
-    assert_eq!(speed, 0);
+    assert_eq!(speed, MIN_SPEED);
     let _ = click(&mut hud, &mut speed, 649, 350);
-    assert_eq!(speed, SLIDER_MAX_SPEED);
+    assert_eq!(speed, MAX_SPEED);
     for (x, y) in [(1195, 914), (1195, 336)] {
         let _ = click(&mut hud, &mut speed, x, y);
     }
@@ -3225,6 +3225,25 @@ fn a_loaded_game_keeps_the_tab_that_was_open() {
 }
 
 #[test]
+fn production_star_keeps_the_counter_and_hold_plate_clear() {
+    let cell = CameoSlot {
+        x: 10,
+        y: 10,
+        w: 60,
+        h: 48,
+        side: 0,
+    };
+    for (status, offset) in [(None, 0), (Some("HOLD"), CAMEO_BADGE_LINE + 2)] {
+        let mut expected = Canvas::new();
+        let mut actual = Canvas::new();
+        cell.badges(&mut expected, status, Some(12), None, false);
+        expected.blit(crate::pips::star_image(), cell.x + 2, cell.y + 2 + offset);
+        cell.badges(&mut actual, status, Some(12), None, true);
+        assert!(actual.pixels == expected.pixels, "{status:?}");
+    }
+}
+
+#[test]
 fn production_plate_uses_full_line_for_status_and_counter() {
     let mut canvas = Canvas::new();
     let white = [255; 4];
@@ -3254,7 +3273,7 @@ fn production_plate_uses_full_line_for_status_and_counter() {
         assert_eq!(sample_rgba(&canvas, 10 + dx, 10), color);
     }
     let cell = CameoSlot { y: 60, ..cell };
-    cell.badges(&mut canvas, Some("HOLD"), Some(12), None);
+    cell.badges(&mut canvas, Some("HOLD"), Some(12), None, false);
     for y in 60..79 {
         assert_eq!(sample_rgba(&canvas, 10, y), shaded);
     }

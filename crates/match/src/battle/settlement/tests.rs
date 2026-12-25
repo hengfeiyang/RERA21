@@ -256,6 +256,10 @@ fn ally_alive_player_defeat_still_ends_with_result_zero() {
     assert!(!s.defeated(4));
     // Solo rule: player defeat ends even with living ally; dialog result stays 0.
     assert_eq!(b.winner(), Some(SIDE_PLAYER));
+    assert_eq!(
+        s.local_outcome(&b, 0),
+        Some(super::super::SkirmishOutcome::Eliminated)
+    );
     assert!(s.defeated(0));
 }
 
@@ -288,6 +292,96 @@ fn local_defeat_does_not_end_another_humans_fight() {
             assert!(s.defeated(4) && !s.defeated(1));
             assert_eq!(b.winner(), Some(1), "the local player lost");
         }
+    }
+}
+
+#[test]
+fn local_wipe_can_pause_then_watch_the_real_winner_without_double_scoring() {
+    use super::super::{BattleResponse, BattleSession, Request, SkirmishOutcome};
+    let mut session = BattleSession::new();
+    let units = vec![
+        u(1, 0, KIND_INFANTRY, 0, 0, 0),
+        u(2, 1, KIND_INFANTRY, 2, 0, 100),
+        u(4, 4, KIND_INFANTRY, 12, 0, 100),
+    ];
+    session.battle = Some(managed(units, &[(0, 1), (1, 1), (4, 0)]));
+    session.settlement = Settlement::new(&[seat(0, 1, 0), seat(1, 1, 2), seat(4, 0, 2)], false);
+    session.settlement.players_mut().add_score(1, 100);
+    session.settlement.players_mut().add_score(4, 60);
+    session.settlement.set_savour_delay(3);
+    session.enable_skirmish_spectating();
+    assert!(!session.set_skirmish_watching(true));
+    session.step(8, &[]);
+    assert!(session.skirmish_can_watch());
+    assert_eq!(
+        session.skirmish_outcome(),
+        Some(SkirmishOutcome::Eliminated)
+    );
+    let before = session.skirmish_results().unwrap();
+    assert!(before.iter().all(|row| !row.won));
+    assert_eq!((before[0].score, before[1].score), (100, 60));
+    session.step(8, &[]);
+    assert_eq!(session.battle.as_ref().unwrap().tick_count(), 3);
+    assert!(session.set_skirmish_watching(true));
+    assert!(session.local_is_observer());
+    assert!(
+        !session.push_action(super::super::actions::PlayerAction::ToggleAlliance {
+            to_side: 4,
+            form: true
+        })
+    );
+    assert!(session.skirmish_results().is_none());
+    assert!(matches!(
+        session.dispatch(Request::Produce { kind: KIND_INFANTRY }),
+        BattleResponse::Error { error } if error == "input_locked"
+    ));
+    session.step(4, &[]);
+    assert!(session.set_skirmish_watching(false));
+    assert_eq!(session.battle.as_ref().unwrap().tick_count(), 7);
+    assert_eq!(session.skirmish_results().unwrap(), before);
+    assert!(session.set_skirmish_watching(true));
+    session
+        .battle
+        .as_mut()
+        .unwrap()
+        .eliminate_skirmish_owner(4, &[]);
+    session.step(8, &[]);
+    session.step(8, &[]);
+    assert_eq!(session.skirmish_outcome(), Some(SkirmishOutcome::Observer));
+    assert!(!session.set_skirmish_watching(false));
+    let after = session.skirmish_results().unwrap();
+    assert_eq!(
+        after
+            .iter()
+            .filter(|r| r.won)
+            .map(|r| r.side)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+    // The victory draw adds 100..=150 points once to the surviving ally.
+    assert!((200..=250).contains(&after[0].score));
+    assert_eq!(after.iter().find(|r| r.side == 4).unwrap().score, 60);
+    session.step(8, &[]);
+    assert_eq!(session.skirmish_results().unwrap(), after);
+}
+
+#[test]
+fn no_spectator_prompt_if_all_survivors_are_allied_or_a_human_is_still_playing() {
+    for (team, cpu) in [(1, 2), (0, 0)] {
+        let seats = [seat(0, 0, 0), seat(1, 1, 2), seat(4, team, cpu)];
+        let mut b = managed(
+            vec![
+                u(2, 1, KIND_INFANTRY, 2, 0, 100),
+                u(4, 4, KIND_INFANTRY, 12, 0, 100),
+            ],
+            &[(0, 0), (1, 1), (4, team)],
+        );
+        let mut s = Settlement::new(&seats, false);
+        s.enable_spectating();
+        s.check(&mut b, None, &HashMap::new());
+        assert!(!s.interim_standings());
+        // A surviving human keeps playing against the remaining opponent.
+        assert_eq!(b.winner(), (cpu != 0).then_some(1));
     }
 }
 
@@ -659,6 +753,10 @@ fn stalemate_force_defeats_on_zero_countdown() {
     s.check(&mut b, Some(&rules), &m);
     assert!(s.defeated(0) && s.defeated(1));
     assert!(b.winner().is_some());
+    assert_eq!(
+        s.local_outcome(&b, 0),
+        Some(super::super::SkirmishOutcome::Stalemate)
+    );
 }
 
 #[test]

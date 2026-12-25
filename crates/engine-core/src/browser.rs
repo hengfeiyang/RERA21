@@ -116,7 +116,7 @@ impl Client {
             let dt = now.saturating_duration_since(self.last).as_secs_f64() * 1000.;
             self.last = now;
             let g = &mut self.game;
-            g.pump_clock(now, now, self.shown);
+            g.pump_clock(now);
             g.set_surface(WIDTH, HEIGHT, &mut self.surface);
             self.surface.labels.begin();
             let _ = g.frame(dt, &mut self.surface);

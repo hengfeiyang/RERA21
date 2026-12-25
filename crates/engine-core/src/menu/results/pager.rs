@@ -6,9 +6,10 @@ use crate::menu::{rail_row_at, to_logic};
 use rera21_profiles::seats::COMPACT_ROWS;
 use std::ops::Range;
 
-const OWN_ROW: usize = 5;
-const BACK_ROW: usize = 6;
-const NEXT_ROW: usize = 7;
+// Reserve rows 5 through 8 for spectate, retry, rematch and exit.
+const OWN_ROW: usize = 2;
+const BACK_ROW: usize = 3;
+const NEXT_ROW: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Pager {
@@ -139,9 +140,9 @@ mod tests {
     use super::*;
 
     const RAIL_X: i32 = 1140;
-    const OWN_Y: i32 = 688;
-    const BACK_Y: i32 = 755;
-    const NEXT_Y: i32 = 822;
+    const OWN_Y: i32 = 486;
+    const BACK_Y: i32 = 554;
+    const NEXT_Y: i32 = 621;
 
     fn click(pager: &mut Pager, y: i32) -> bool {
         let sound = pager.pointer("down", RAIL_X, y);

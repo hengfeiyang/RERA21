@@ -420,6 +420,122 @@ fn a_batched_trail_and_landing_are_visible_only_while_their_clocks_live() {
 }
 
 #[test]
+#[ignore = "requires mounted RA2 resources in RERA21_ASSETS"]
+fn mounted_ra2_fallback_lands_once_and_does_not_duplicate_combat_materials() {
+    let root = std::env::var_os("RERA21_ASSETS").unwrap();
+    let lib = Library::open(&[root.into()], "ra2").unwrap();
+    let rules = crate::art::load_ini_chain(&lib, lib.rules_ini_names());
+    let mut art = Art::new(&lib, "ra2", "temperate", rules);
+    art.enable_effect_report();
+    let mut session = rera21_match::battle::BattleSession::new();
+    session.handle(
+        br#"{"op":"start","profileId":"ra2","width":32,"height":32,
+        "blocked":[],"shroud":false,"units":[
+            {"id":1,"side":0,"kind":0,"x":2,"y":2,"hp":100},
+            {"id":2,"side":1,"kind":0,"x":28,"y":28,"hp":100}]}"#,
+    );
+    let mut canvas = Canvas::new();
+    let e = CombatVisual {
+        tick: 266,
+        target: 4,
+        x: 16,
+        y: 16,
+        ..event()
+    };
+    let loss = Loss {
+        origin: [4096, 4096, 0],
+        ..Loss::default()
+    };
+    let cam = project(loss.origin);
+    let profile = Art::combat_loss_profile(
+        &art.rules,
+        &art.art_ini,
+        "MTNK",
+        None,
+        &LossArt::default(),
+        |_| 1,
+    );
+    assert!(!profile.materials.is_empty());
+    // An empty roll with real materials is authoritative.
+    art.combat_loss_prepared(&lib, e, "MTNK", &loss);
+    assert!(art.effects.debris.scrap.is_empty());
+    assert_eq!(art.fragment_clip(&lib, "TWLT036", 99).unwrap().1, 99);
+    let (small, timer) = art.fragment_clip(&lib, "TWLT024", 99).unwrap();
+    assert_eq!((small.name.as_str(), timer), ("TWLT026", 0));
+    for terrain in [13, 9] {
+        let cells = (0..32)
+            .flat_map(|x| (0..32).map(move |y| (x, y, 0, terrain)))
+            .collect();
+        let land = test_terrain_with_map(32, 32, [0, 0, 32, 32], cells);
+        art.scatter_scrap(&lib, e, "MTNK", loss.origin);
+        assert_eq!(art.effects.debris.scrap.len(), 2);
+        assert!(art.effects.debris.flying.is_empty());
+        // A redraw and a skipped range both follow the original loss tick.
+        for _ in 0..2 {
+            art.advance_scrap(&land, &session, e.tick + 20);
+            art.reset_effect_report();
+            art.paint_debris(&mut canvas, &lib, cam, true);
+            assert!(art.effect_report().is_empty());
+            art.paint_debris(&mut canvas, &lib, cam, false);
+            assert_eq!(art.effect_report().len(), 2);
+            assert_eq!(art.effects.debris.scrap[0].sample.age, 20);
+        }
+        // The bounded global catalog and launch height determine the
+        // two flights. Observe each contact on its actual landing tick.
+        let mut contacts = 0;
+        for delta in 21..=120 {
+            let n = art.effects.debris.scrap.len();
+            if n == 0 {
+                break;
+            }
+            art.advance_scrap(&land, &session, e.tick + delta);
+            if art.effects.debris.scrap.len() == n {
+                continue;
+            }
+            art.sync_impact_clocks(|_| None);
+            art.reset_effect_report();
+            art.paint_ground_contacts(&mut canvas, &View::unlit(&land, cam, e.tick + delta));
+            if terrain == 9 {
+                assert!(art.drew_effect("H2O_EXP3", 0));
+                assert!(!art.drew_effect("TWLT026", 0) && !art.drew_effect("TWLT036", 0));
+            } else {
+                assert!(art.drew_effect("TWLT036", 0) || art.drew_effect("TWLT026", 0));
+                assert!(!art.drew_effect("H2O_EXP3", 0));
+            }
+            contacts += art
+                .effect_report()
+                .iter()
+                .filter(|(_, name, frame, ..)| {
+                    *frame == 0 && matches!(*name, "H2O_EXP3" | "TWLT026" | "TWLT036")
+                })
+                .count();
+        }
+        assert!(art.effects.debris.scrap.is_empty());
+        assert_eq!(contacts, 2);
+        art.reset_effect_report();
+        art.paint_ground_contacts(&mut canvas, &View::unlit(&land, cam, e.tick + 150));
+        assert!(art.effect_report().is_empty());
+    }
+    let building = CombatVisual {
+        kind: CombatVisualKind::BuildingDeath,
+        ..e
+    };
+    // A structure with its own simulated pieces never gets a second set.
+    let simulated = Loss {
+        origin: loss.origin,
+        pieces: vec![(0, Motion::default())],
+        first_piece_id: 1,
+        ..Loss::default()
+    };
+    art.combat_loss_prepared(&lib, building, "GAPOWR", &simulated);
+    assert!(art.effects.debris.scrap.is_empty());
+    assert_eq!(art.effects.debris.flying.len(), 1);
+    // A deployed MCV can arrive with no pieces despite the yard's minimum.
+    art.combat_loss_prepared(&lib, building, "GACNST", &loss);
+    assert!((7..=15).contains(&art.effects.debris.scrap.len()));
+}
+
+#[test]
 #[ignore = "requires RERA21_GAME_ROOT with the player's mounted game data"]
 fn mounted_tank_loss_uses_an_explosion_and_real_debris_frames() {
     check_tank_debris("yuri");

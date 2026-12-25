@@ -32,7 +32,7 @@ fn fixture() -> (Header, Body) {
         elapsed: 143,
         paused: false,
         camera: (100, 400),
-        script_camera: Default::default(),
+        script_camera: Some(Default::default()),
         bookmarks: [None; 4],
         follow: None,
         groups: Default::default(),
@@ -127,6 +127,89 @@ fn generated_save_preserves_all_rows_and_requires_matching_lobby_choices() {
 }
 
 #[test]
+fn legacy_speed_is_clamped_only_after_validating_the_original_header() {
+    let dir = tempdir().unwrap();
+    let store = test_store(&dir, "yuri");
+    let (mut header, body) = fixture();
+    for (saved, restored) in [(0, 1), (1, 1), (4, 4), (6, 6), (7, 6), (8, 6), (9, 6)] {
+        header.speed = saved;
+        let id = store.write(&header, &body, None).unwrap();
+        assert_eq!(store.read(&id).unwrap().header.speed, restored);
+    }
+    header.speed = 10;
+    assert!(store.write(&header, &body, None).is_err());
+}
+
+#[test]
+fn prior_fork_header_restores_normal_difficulty_and_keeps_starting_cash() {
+    let (mut header, _) = fixture();
+    header.setup.player_multiplier = 3;
+    let mut old = serde_json::to_value(&header).unwrap();
+    old.as_object_mut().unwrap().remove("difficulty");
+    let meta = serde_json::to_vec(&old).unwrap();
+    assert!(decode_header(&meta, VERSION).is_err());
+    let (decoded, has_camera) = decode_header(&meta, PRE_DIFFICULTY_FORK_VERSION).unwrap();
+    assert!(!has_camera);
+    assert!(matches!(
+        decoded.difficulty,
+        crate::config::Difficulty::Normal
+    ));
+    assert_eq!(decoded.setup.player_multiplier, 3);
+}
+
+#[test]
+fn player_multiplier_round_trips_and_legacy_saves_use_one() {
+    let (mut header, body) = fixture();
+    let mut legacy = serde_json::to_value(&header).unwrap();
+    legacy["setup"]
+        .as_object_mut()
+        .unwrap()
+        .remove("player_multiplier");
+    let legacy = serde_json::to_vec(&legacy).unwrap();
+    for version in [PRE_CAMERA_UPSTREAM_VERSION, UPSTREAM_VERSION, 4] {
+        let (restored, has_camera) = decode_header(&legacy, version).unwrap();
+        assert_eq!(has_camera, version >= UPSTREAM_VERSION);
+        assert_eq!(restored.setup.flags, header.setup.flags);
+        assert_eq!(restored.setup.player_multiplier, 1);
+        assert_eq!(restored.setup.player_credits(), 10_000);
+    }
+
+    let dir = tempdir().unwrap();
+    let store = test_store(&dir, "yuri");
+    header.setup.player_multiplier = 5;
+    let id = store.write(&header, &body, None).unwrap();
+    let restored = store.read(&id).unwrap().header;
+    assert_eq!(restored.setup.credits, 10_000);
+    assert_eq!(restored.setup.player_credits(), 50_000);
+    assert!(!restored.setup.flags[3]);
+    for invalid in [0, 6, u8::MAX] {
+        header.setup.player_multiplier = invalid;
+        assert!(store.write(&header, &body, None).is_err());
+    }
+}
+
+#[test]
+fn only_pre_camera_journals_may_omit_the_camera_path() {
+    let dir = tempdir().unwrap();
+    let store = test_store(&dir, "yuri");
+    let (header, body) = fixture();
+    let mut legacy = serde_json::to_value(&body).unwrap();
+    legacy["view"]
+        .as_object_mut()
+        .unwrap()
+        .remove("script_camera");
+    let id = store.write(&header, &legacy, None).unwrap();
+    assert!(store.read(&id).unwrap().decode().is_err());
+
+    let path = store.path(&id).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[8..12].copy_from_slice(&PRE_CAMERA_FORK_VERSION.to_le_bytes());
+    fs::write(path, bytes).unwrap();
+    let (_, restored) = store.read(&id).unwrap().decode().unwrap();
+    assert!(restored.view.script_camera.is_none());
+}
+
+#[test]
 fn checksummed_files_still_require_valid_scenario_and_view_parameters() {
     let dir = tempdir().unwrap();
     let store = test_store(&dir, "yuri");
@@ -142,14 +225,14 @@ fn checksummed_files_still_require_valid_scenario_and_view_parameters() {
 }
 
 #[test]
-fn prior_journals_remain_on_disk_but_are_not_offered_for_replay() {
+fn incompatible_journals_remain_on_disk_but_are_not_offered_for_replay() {
     let dir = tempdir().unwrap();
     let store = test_store(&dir, "yuri");
     let (header, body) = fixture();
     let id = store.write(&header, &body, None).unwrap();
     let path = store.path(&id).unwrap();
     let mut bytes = fs::read(&path).unwrap();
-    for version in 1..VERSION {
+    for version in [1u32, PRE_CAMERA_UPSTREAM_VERSION, UPSTREAM_VERSION] {
         bytes[8..12].copy_from_slice(&version.to_le_bytes());
         fs::write(&path, &bytes).unwrap();
         assert!(matches!(store.read(&id), Err(err) if err == VERSION_MISMATCH));
@@ -324,7 +407,7 @@ fn chained_loads_return_to_the_original_unresolved_lobby() {
     host.setup.credits = 7000;
     host.speed = 8;
     let mut game = Game::with_library(host.clone(), Library::empty(ProfileId::Yuri), None).unwrap();
-    game.commit_skirmish_countries();
+    game.commit_skirmish_countries(None);
     assert!(game.cfg.setup.seed.is_some());
     let (mut header, _) = fixture();
     header.setup.seed = Some(79);

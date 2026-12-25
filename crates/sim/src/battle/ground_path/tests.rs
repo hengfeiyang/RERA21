@@ -30,6 +30,28 @@ fn cell(w: i32, x: i32, y: i32) -> usize {
 }
 
 #[test]
+fn ground_connection_requires_two_known_shores_and_tracks_bridge_changes() {
+    use crate::map::terrain::{BridgeDeck, Grid, LandKind};
+
+    let mut b = Battle::new(5, 3, vec![], open_map(5, 3));
+    let (a, z) = ((0, 1), (4, 1));
+    assert!(!b.separated_by_terrain(a, z));
+    let mut grid = Grid::default();
+    grid.resize(5, 3);
+    for y in 0..3 {
+        grid.cells_mut()[cell(5, 2, y)].land = LandKind::Water;
+    }
+    assert!(b.bind_terrain(grid));
+    assert!(b.separated_by_terrain(a, z));
+    assert!(!b.separated_by_terrain(a, (2, 1)));
+    assert!(!b.separated_by_terrain((-1, 0), z));
+    assert!(b.set_terrain_bridge(2, 1, BridgeDeck::Low, 0, Some(LandKind::Road)));
+    assert!(!b.separated_by_terrain(a, z));
+    assert!(b.destroy_terrain_bridge(2, 1));
+    assert!(b.separated_by_terrain(z, a));
+}
+
+#[test]
 fn a_walkable_apron_still_admits_the_neighbouring_turn() {
     let mut b = Battle::new(
         20,

@@ -4,6 +4,7 @@
 //! All art and CSF strings are resolved once in [`LoadingScreen::new`]; missing
 //! art soft-fails. Integrator declares `mod loading` in the parent menu module.
 
+use super::CPU_LABELS;
 use super::{load_csf, setup::SeatDisplay};
 use crate::canvas::{Canvas, Image, as_pixels_mut};
 use crate::config::{Config, Setup, country_count_for_profile};
@@ -94,8 +95,6 @@ const STOCK_LOAD_TEXT: [(&str, &str); 10] = [
     ("Name:BEAGLE", "LoadBrief:Korea"),
     ("Name:YURI", "LoadBrief:YuriCountry"),
 ];
-
-const CPU_LABELS: [&str; 4] = ["開放", "簡單的敵人", "中等", "困難"];
 
 #[derive(Clone, Debug)]
 struct SeatLine {

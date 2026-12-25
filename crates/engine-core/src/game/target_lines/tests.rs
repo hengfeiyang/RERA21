@@ -261,6 +261,10 @@ impl OverlayTest {
     }
 
     fn draw(&mut self, tick: u32, selected: &[u32]) -> bool {
+        self.draw_at(tick, selected, Instant::now(), true)
+    }
+
+    fn draw_at(&mut self, tick: u32, selected: &[u32], now: Instant, show: bool) -> bool {
         let poses = [Pose {
             id: 1,
             x: self.source.0 - self.cam.0,
@@ -286,8 +290,9 @@ impl OverlayTest {
                 units: &[unit(1, 1, 1, 0)],
                 session: &self.session,
                 tick,
+                now,
                 match_over: false,
-                show_action_lines: true,
+                show_action_lines: show,
             },
             selected,
             |stamp| self.painted = Some(stamp),
@@ -298,6 +303,66 @@ impl OverlayTest {
         let (sx, sy) = world_to_screen(self.cam, self.land.world(x, y));
         pixel(&self.canvas, sx, sy) == MOVE_COLOR
     }
+}
+
+#[test]
+fn receipt_is_immediate_without_confirming_a_route_and_fades_on_ui_time() {
+    use rera21_match::battle::{FeedbackPulse, OrderFeedback};
+    use std::time::Duration;
+
+    let mut t = OverlayTest::new();
+    let start = Instant::now();
+    let pulse = FeedbackPulse {
+        kind: OrderFeedback::Move,
+        tick: 10,
+        unit: 1,
+        x: 4,
+        y: 2,
+        target: 0,
+    };
+    let (x, y) = world_to_screen(t.cam, t.land.world(4, 2));
+    let black = [0, 0, 0, 255];
+    t.lines.restart(10);
+    for rejected in [
+        FeedbackPulse { unit: 0, ..pulse },
+        FeedbackPulse { x: -1, ..pulse },
+        FeedbackPulse {
+            kind: OrderFeedback::None,
+            ..pulse
+        },
+    ] {
+        t.lines.acknowledge(start, &[rejected], false);
+        assert!(t.lines.cue.is_none());
+    }
+    t.lines.acknowledge(start, &[pulse], false);
+    assert!(!t.draw_at(10, &[1], start, true));
+    assert!(t.painted.is_none());
+    assert_eq!(pixel(&t.canvas, x, y), black);
+    assert_ne!(pixel(&t.canvas, x + 32, y), black);
+
+    // Don't leak hidden targets or draw the previous selection's marker.
+    t.draw_at(10, &[1], start, false);
+    assert_eq!(pixel(&t.canvas, x + 32, y), black);
+    t.draw_at(10, &[2], start, true);
+    assert_eq!(pixel(&t.canvas, x + 32, y), black);
+    t.draw_at(10 + SHOW_TICKS, &[1], start, true);
+    assert_ne!(pixel(&t.canvas, x + 32, y), black);
+    t.draw_at(
+        10 + SHOW_TICKS,
+        &[1],
+        start + Duration::from_millis(440),
+        true,
+    );
+    assert!(t.canvas.pixels.chunks_exact(4).all(|px| px == black));
+
+    let hidden = FeedbackPulse {
+        target: 2,
+        kind: OrderFeedback::Attack,
+        ..pulse
+    };
+    t.lines.acknowledge(start, &[hidden], false);
+    t.draw_at(11, &[1], start, true);
+    assert!(t.canvas.pixels.chunks_exact(4).all(|px| px == black));
 }
 
 #[test]

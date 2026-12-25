@@ -19,6 +19,7 @@ mod results;
 pub(crate) mod saves;
 pub(crate) mod selection;
 mod startup;
+mod strip;
 mod target_lines;
 mod viewport;
 
@@ -63,7 +64,7 @@ const TILE_HALF_H: i32 = 15;
 const EDGE_SPEED: f64 = 0.55;
 const CAM_KEY_STEP: i32 = 48;
 const MAX_STEP_BATCH: u32 = 8;
-use crate::config::MAX_SPEED;
+use crate::config::{MAX_SPEED, MIN_SPEED};
 pub(crate) const BAR_Y0: i32 = 928;
 
 /// Where the active left-button gesture began.
@@ -150,6 +151,7 @@ pub struct Game {
     hud: Hud,
     /// Bottom command bar; loaded after `select_side`, released on leave.
     bar: Option<crate::bottom::Bar>,
+    strip: strip::Strip,
     clock: LocalPace,
     match_time: MatchTime,
     range_clock: scene::RangeClock,
@@ -418,6 +420,7 @@ impl Game {
             motion: Motion::default(),
             hud: Hud::default(),
             bar: None,
+            strip: strip::Strip::default(),
             clock,
             match_time: MatchTime::default(),
             range_clock: scene::RangeClock::default(),
@@ -622,7 +625,19 @@ impl Game {
         }
         let zone = self.viewport.field.zone(x, y, self.hud.menu);
         let (fx, fy) = self.viewport.field.point((x, y));
-        let block_field = self.hud.paused || self.mission_locked();
+        // A spectator can pan and operate the radar and spectator strip.
+        // Never route a click through the old production, diplomacy or order UI.
+        if self.watching() {
+            if action == "down" && !self.hud.radar_at(x, y) {
+                self.press_origin = self.strip.hit(x, y).map(Capture::Strip);
+                return;
+            }
+            if matches!(action, "rightdown" | "right") && zone != PressOrigin::Field {
+                self.press_origin = None;
+                return;
+            }
+        }
+        let block_field = self.hud.menu || self.hud.paused || self.mission_locked();
         self.input.hover = (fx, fy);
         if zone == PressOrigin::Hud
             && matches!(action, "down" | "up" | "rightdown" | "right")
@@ -660,7 +675,12 @@ impl Game {
                     }
                     PressOrigin::Hud => self.begin_hud_press(x, y),
                     PressOrigin::Bar if block_field => None,
-                    PressOrigin::Bar => Some(Capture::Bar((x, y))),
+                    PressOrigin::Bar => Some(
+                        self.strip
+                            .hit(x, y)
+                            .map(Capture::Strip)
+                            .unwrap_or(Capture::Bar((x, y))),
+                    ),
                 };
             }
             "up" => match self.press_origin.take() {
@@ -707,6 +727,11 @@ impl Game {
                         && self.hud.still_over_control(&press, x, y) =>
                 {
                     self.hud_pointer(x, y)
+                }
+                Some(Capture::Strip(pressed))
+                    if !block_field && self.strip.hit(x, y) == Some(pressed) =>
+                {
+                    self.strip_action(pressed, shift)
                 }
                 Some(Capture::Bar((sx, sy)))
                     if zone == PressOrigin::Bar
@@ -774,6 +799,8 @@ impl Game {
             self.shell_key(if up { "ArrowUp" } else { "ArrowDown" });
         } else if self.hud.menu {
             self.hud.panel_wheel(up);
+        } else if self.watching() {
+            self.strip.scroll_roster(lines);
         } else if !self.hud.paused && !self.mission_locked() {
             self.hud.scroll_wheel(lines);
         }
@@ -863,7 +890,7 @@ impl Game {
             };
             self.audio.advance(audio_dt);
             if load_ready {
-                self.queue_menu_load();
+                self.queue_menu_load(None);
                 if self.is_loading() {
                     self.frame_loading(c);
                 }
@@ -1028,16 +1055,6 @@ impl Game {
             .filter(|_| self.running())
     }
 
-    pub(crate) fn free_running(&self) -> bool {
-        self.clock.free_running() && self.running()
-    }
-
-    // A new order needs a simulation step before the surface can show its
-    // new endpoint. It does not move the normal presentation deadline.
-    pub(crate) fn order_needs_step(&self) -> bool {
-        self.pending_order_tick == Some(self.tick()) && self.free_running()
-    }
-
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn order_needs_paint(&self) -> bool {
         self.pending_order_tick.is_some() && self.step_budget() == 0 && self.running()
@@ -1051,12 +1068,7 @@ impl Game {
 
     /// Wake at the earlier of a simulation deadline and a render deadline.
     /// Dispatch backlogs in bounded slices so platform input can interleave.
-    pub(crate) fn pump_clock(
-        &mut self,
-        now: Instant,
-        paint: Instant,
-        shown_tick: u32,
-    ) -> Option<Instant> {
+    pub(crate) fn pump_clock(&mut self, now: Instant) -> Option<Instant> {
         if !self.running() {
             self.suspend_clock(now);
             return None;
@@ -1066,16 +1078,7 @@ impl Game {
             // Leave any remaining time on the clock until the next paint.
             return None;
         }
-        // A late wake after a long present must still advance the game.
-        // If the current scene is already newer than the last presentation,
-        // give it to the surface before starting another free-running turn.
-        let free = self.clock.free_running();
-        if free && now >= paint && self.tick() != shown_tick && !self.order_needs_step() {
-            return None;
-        }
-        // In uncapped play a complete turn includes a scene update. Timed
-        // gears may still dispatch multiple steps to pay down their credit.
-        let (steps, next) = self.clock.poll(now, turn_budget(free, batch));
+        let (steps, next) = self.clock.poll(now, batch);
         if steps > 0 {
             self.run_steps(steps);
         }
@@ -1354,6 +1357,8 @@ impl Game {
         value["audio"] = serde_json::json!({"effects":sound.effects,"voice":sound.voice,"music":sound.music,"shuffle":sound.shuffle,"repeat":sound.repeat,"current":self.audio.current(),"tracks":self.audio.tracks().len()});
         value["surfaces"] = serde_json::json!(surfaces);
         value["mounts"] = serde_json::json!(mounts);
+        value["playerFundsMultiplier"] = self.cfg.setup.player_multiplier.into();
+        value["playerName"] = self.lib.local_player_name().into();
         value["shots"] = serde_json::json!(shots);
         value["impacts"] = serde_json::json!(impacts);
         value["altitude"] = serde_json::json!(altitude);
@@ -1427,6 +1432,9 @@ impl Game {
         if let Some(page) = self.debrief_page() {
             return page;
         }
+        if self.watching() {
+            return "spectating";
+        }
         if self.is_loading() {
             return "loading";
         }
@@ -1477,7 +1485,7 @@ impl Game {
         };
         self.apply_menu_action();
         if start {
-            self.queue_menu_load();
+            self.queue_menu_load(None);
         }
     }
 
@@ -1503,12 +1511,12 @@ impl Game {
         };
         self.apply_menu_action();
         if start {
-            self.queue_menu_load();
+            self.queue_menu_load(None);
         }
     }
 
     /// Menu start: build loading screen at 0%/3%; real work runs in [`Self::frame`].
-    fn queue_menu_load(&mut self) {
+    fn queue_menu_load(&mut self, retry_seed: Option<u32>) {
         if self
             .menu
             .as_mut()
@@ -1517,7 +1525,7 @@ impl Game {
             self.audio.stop_music();
             return;
         }
-        self.commit_skirmish_countries();
+        self.commit_skirmish_countries(retry_seed);
         let screen = {
             let Some(menu) = self.menu.as_ref() else {
                 if let Err(err) = self.begin_battle() {
@@ -1535,7 +1543,7 @@ impl Game {
 
     /// `--direct` (and fallback) sync path using the same stage helpers.
     fn begin_battle(&mut self) -> Result<(), String> {
-        self.commit_skirmish_countries();
+        self.commit_skirmish_countries(None);
         match startup::prepare_sync(&mut self.lib, &mut self.cfg) {
             Ok(parts) => {
                 self.deliver_parts(parts);
@@ -1549,7 +1557,7 @@ impl Game {
     }
 
     /// Fill random countries once before loading / direct start; keep lobby picks.
-    fn commit_skirmish_countries(&mut self) {
+    fn commit_skirmish_countries(&mut self, retry_seed: Option<u32>) {
         if self.cfg.campaign {
             self.lobby_faction.get_or_insert(self.cfg.faction);
             return;
@@ -1567,9 +1575,10 @@ impl Game {
         self.lobby_countries = Some(saved);
         self.lobby_faction = Some(self.cfg.faction);
         self.lobby_seed = Some(self.cfg.setup.seed);
-        // Interactive local skirmish: one recordable seed per start; rematch re-draws.
+        // Save the lobby value before installing a one-game retry seed. Future
+        // starts can draw afresh, and an explicit --seed always takes priority.
         self.cfg
-            .ensure_recordable_skirmish_seed(fresh_skirmish_seed());
+            .ensure_recordable_skirmish_seed(retry_seed.unwrap_or_else(fresh_skirmish_seed));
         let resolved = self.cfg.setup.resolve_random_countries(
             self.cfg.match_seed(),
             country_count_for_profile(&self.cfg.profile),
@@ -1663,11 +1672,12 @@ impl Game {
         }
         self.mouse_scroll =
             pointer::Scroll::new(self.lib.profile_settings().as_ref(), hud.rules_ini());
-        self.hud = hud;
+        self.hud.replace_session(hud);
         self.hud.set_panel_lines(self.show_action_lines);
         self.art = Some(art);
         self.bar = Some(bar);
         self.bind_field();
+        self.strip = strip::Strip::default();
         self.cam_lim = lim;
         self.cam = cam;
         self.message = None;
@@ -1796,7 +1806,7 @@ impl Game {
         self.nav = Default::default();
         self.input = Input::default();
         self.motion = Motion::default();
-        self.hud = Hud::default();
+        self.hud.replace_session(Hud::default());
         self.bar = None;
         self.cam = (0_i32, 0_i32);
         self.cam_lim = ((0_i32, 0_i32), (0_i32, 0_i32));
@@ -1971,7 +1981,7 @@ impl Game {
             return;
         }
         let cur = self.clock.speed() as i32;
-        let next = (cur + delta).clamp(0, MAX_SPEED as i32) as u32;
+        let next = (cur + delta).clamp(MIN_SPEED as i32, MAX_SPEED as i32) as u32;
         self.clock.set_local_speed(next);
         self.cfg.set_local_speed(next);
     }
@@ -2535,6 +2545,16 @@ impl Game {
             _ => false,
         };
         self.target_lines.on_dispatch(&request, tick);
+        let advance = matches!(request, Request::AttackMove { .. });
+        let mark_target = advance
+            || matches!(
+                request,
+                Request::Move { .. }
+                    | Request::Attack { .. }
+                    | Request::ForceAttack { .. }
+                    | Request::AttackGround { .. }
+                    | Request::AttackTerrain { .. }
+            );
         let clear_trail = match &request {
             Request::Stop { ids }
             | Request::GroupTarget { ids, .. }
@@ -2604,6 +2624,10 @@ impl Game {
             BattleResponse::State { .. } => {
                 if !stepping {
                     let receipts = session.drain_feedback();
+                    if mark_target {
+                        self.target_lines
+                            .acknowledge(self.hud.ui_now(), &receipts, advance);
+                    }
                     self.audio.accepted(sound, &receipts);
                     match cue {
                         OrderCue::Move(x, y)
@@ -2672,6 +2696,18 @@ impl Game {
                             cue.tick,
                         );
                     }
+                    if let Some((id, at)) = session.take_base_hit()
+                        && !session.local_is_observer()
+                        && let Some(BattleResponse::State { units, .. }) = &self.state
+                        && let Some(unit) = crate::input::unit_by_sorted_id(units, id)
+                        && unit.side == 0
+                        && unit.kind == 2
+                    {
+                        let (w, h) = session.structure_size(id).unwrap_or((1, 1));
+                        let cell = (unit.x + w / 2, unit.y + h / 2);
+                        // Damage cues own the voice line and radar sound.
+                        self.hud.base_under_attack(cell, at);
+                    }
                     for cue in session.drain_bridge_repairs() {
                         let announce = self.hud.bridge_repair_alert(cue);
                         self.audio
@@ -2698,6 +2734,11 @@ impl Game {
                 }
                 sync_selection_after_state(&mut self.input, &resp, session);
                 sync_support_mode_after_state(&mut self.input, &resp);
+                if session.watching_skirmish() {
+                    self.strip.note_battle(&resp);
+                } else if session.skirmish_can_watch() {
+                    self.audio.eva("eva_youhavelost");
+                }
                 self.motion
                     .note_doorway_births(session.drain_doorway_births());
                 self.motion.update_with_session(&resp, session);
@@ -2770,6 +2811,9 @@ impl Game {
                         }
                         self.audio.sync_wrecks(session, land, self.cam);
                         art.sync_fragments(|id| session.fragment_sample(id));
+                        if let BattleResponse::State { tick, .. } = &resp {
+                            art.advance_scrap(land, session, *tick);
+                        }
                         art.sync_impact_clocks(|id| session.impact_age(id));
                         self.audio
                             .sync_impact_sounds(|id| session.impact_age(id), land, self.cam);
@@ -2912,6 +2956,9 @@ impl Game {
         }
         if !self.viewport.field.contains((x, y)) {
             return self.radar_icon(x, y);
+        }
+        if self.watching() {
+            return Icon::Arrow;
         }
         let (x, y) = self.viewport.field.point((x, y));
         // Keep only the button-down artwork. Painting still picks the current
@@ -3279,6 +3326,7 @@ impl Game {
                         units,
                         session,
                         tick: *tick,
+                        now: self.hud.ui_now(),
                         match_over: winner.is_some(),
                         show_action_lines: self.show_action_lines,
                     },
@@ -3328,6 +3376,7 @@ impl Game {
                 _ => (-1, -1),
             };
             bar.draw_commands(c, pressed, self.plan.active);
+            self.draw_strip(c, observer);
         }
         // Keep the last live radar state while the final announcement plays.
         // Settlement releases observer vision without a power change in battle.
@@ -3376,6 +3425,9 @@ impl Game {
         }
         self.input.hover = world_hover;
         self.draw_controls(c);
+        if self.watching() {
+            self.draw_spectator_roster(c);
+        }
         if !self.hud.menu
             && let Some(rising) = self
                 .session
@@ -3401,9 +3453,28 @@ impl Game {
             );
         }
         self.hud.draw_notices(c);
+        if !observer
+            && !self.closing()
+            && self.message.is_none()
+            && let Some(session) = self.session.as_mut()
+        {
+            let alert = self
+                .land
+                .as_ref()
+                .is_some_and(|land| self.hud.draw_base_alert(c, land, self.cam, &self.bindings));
+            self.hud
+                .draw_crate_rewards(c, session.drain_crate_rewards(), alert);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.draw_lan_panel(c);
-        if let Some(result) = self.verdict() {
+        if let Some(result) = self
+            .session
+            .as_deref()
+            .and_then(BattleSession::skirmish_outcome)
+        {
+            self.hud
+                .draw_skirmish_outcome(c, result, self.viewport.field.width, BAR_Y0);
+        } else if let Some(result) = self.verdict() {
             self.hud.draw_outcome(
                 c,
                 result,
@@ -3828,10 +3899,6 @@ fn opening_unit(state: &BattleResponse) -> Option<&UnitDto> {
         return None;
     };
     units.iter().find(|u| u.side == 0 && u.hp > 0 && !u.sortie)
-}
-
-fn turn_budget(free: bool, available: u32) -> u32 {
-    if free { available.min(1) } else { available }
 }
 
 // Keep normal surface deadlines for all speeds. If a late frame would

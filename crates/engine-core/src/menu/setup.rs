@@ -11,6 +11,7 @@ use crate::config::{
     Config, Seat, Setup, country_display_index, country_dropdown_len, country_from_dropdown,
     faction_for_country,
 };
+use crate::config::{MAX_PLAYER_MULTIPLIER, MAX_SPEED, MIN_SPEED};
 use crate::library::Library;
 use crate::seat_color::RANDOM_COLOR;
 use rera21_assets::ini::Ini;
@@ -60,7 +61,7 @@ pub(crate) const COUNTRY_NAMES: &[&str] = &[
     "???",
 ];
 
-const CPU_LABELS: &[&str] = &["開放", "簡單的敵人", "中等", "困難"];
+pub(crate) const CPU_LABELS: [&str; 4] = ["開放", "簡單的敵人", "中等的敵人", "冷酷的敵人"];
 
 const FLAG_LABELS: &[&str] = &[
     "快速遊戲",
@@ -77,17 +78,18 @@ const FLAG_LABEL_W: i32 = 200;
 const ALLY_LABEL_W: i32 = 300;
 
 const SLIDER_X0: i32 = 401;
-const SLIDER_X1: i32 = 481;
-/// Inclusive track width so both end pixels (401 and 481) are hittable / drawable.
+// Leave room for the grip on both ends. 151 distinct positions cover every
+// 100-credit setting from 5,000 through 20,000, including exactly 10,000.
+const TRACK_START: i32 = SLIDER_X0 + 7;
+const TRACK_END: i32 = TRACK_START + 150;
+const SLIDER_X1: i32 = TRACK_END + 7;
 const SLIDER_TRACK_W: i32 = SLIDER_X1 - SLIDER_X0 + 1;
 const SLIDER_H: i32 = 24;
-/// Grip right edge must not pass this x.
-const SLIDER_GRIP_RIGHT: i32 = 480;
 const SLIDER_YS: [i32; 3] = [298, 325, 352];
-const SLIDER_VALUE_X0: i32 = 482;
-const SLIDER_VALUE_X1: i32 = 532;
+const SLIDER_VALUE_X0: i32 = SLIDER_X1 + 1;
+const SLIDER_VALUE_X1: i32 = SLIDER_VALUE_X0 + 50;
 const SLIDER_LABEL_X: i32 = 300;
-const SLIDER_LABELS: &[&str] = &["遊戲速度", "資金", "部隊數"];
+const SLIDER_LABELS: &[&str] = &["遊戲速度", "基本資金", "部隊數"];
 const SLIDER_LABEL_W: i32 = 96;
 
 const ARROW_BTN_W: i32 = 20;
@@ -166,11 +168,19 @@ fn dialog_rules(base: Option<&[(String, String)]>, overlay: &[(String, String)])
         ("MoneyIncrement".into(), "1000".into()),
     ];
     if let Some(base) = base {
-        // The match overlays existing rule sections, with the last key winning.
         rows.extend_from_slice(base);
-        rows.extend_from_slice(overlay);
     }
+    rows.extend_from_slice(overlay);
     let mut mp = MpDialog::from_sections(&Sections::from([(DIALOG.to_owned(), rows)]));
+    // Extend only the stock lobby range. Do not change the initial money,
+    // fixed budgets, custom ranges or a map's explicit maximum.
+    if (mp.min_money, mp.max_money) == (5_000, 10_000)
+        && !overlay
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("MaxMoney"))
+    {
+        mp.max_money = 20_000;
+    }
     mp.max_money = mp.max_money.max(mp.min_money);
     mp.max_unit_count = mp.max_unit_count.max(mp.min_unit_count);
     mp.money_increment = mp.money_increment.max(1);
@@ -401,6 +411,9 @@ impl Panel {
                     self.cpu_label(seat.cpu.min(3) as usize)
                 };
                 fill_if_hot(c, COL_PLAYER, y, hover, self.open_is(row, Field::Cpu));
+                if row == 0 {
+                    draw_edit_icon(c, contains(hover, NAME_RECT));
+                }
                 super::font::label(
                     c,
                     player_text,
@@ -558,7 +571,10 @@ impl Panel {
             );
             c.outline(SLIDER_X0, track_y, SLIDER_TRACK_W, SLIDER_H, BORDER);
             let (value, t) = match i {
-                0 => (cfg.speed, cfg.speed as f32 / super::MAX_SPEED as f32),
+                0 => (
+                    cfg.speed,
+                    slider_position(cfg.speed, super::MIN_SPEED, super::MAX_SPEED),
+                ),
                 1 => (
                     cfg.setup.credits,
                     slider_position(
@@ -577,7 +593,21 @@ impl Panel {
                 ),
             };
             let gw = self.grip.as_ref().map(|g| g.w as i32).unwrap_or(10);
-            let gx = slider_grip_x(t.clamp(0.0, 1.0), gw);
+            let gx = slider_grip_x(t, gw);
+            c.rect(
+                TRACK_START,
+                cy - 1,
+                TRACK_END - TRACK_START + 1,
+                2,
+                [69, 93, 110, 255],
+            );
+            c.rect(TRACK_START, cy - 1, gx - TRACK_START, 2, BORDER);
+            if i == 0 {
+                for speed in MIN_SPEED..=MAX_SPEED {
+                    let at = slider_grip_x(slider_position(speed, MIN_SPEED, MAX_SPEED), gw);
+                    c.rect(at, cy - 4, 1, 8, BORDER);
+                }
+            }
             if let Some(grip) = self.grip.as_ref() {
                 let gh = grip.h as i32;
                 c.blit(grip, gx - gw / 2, cy - gh / 2);
@@ -585,13 +615,7 @@ impl Panel {
                 c.rect(gx - 5, cy - 6, 10, 12, YELLOW);
                 c.outline(gx - 5, cy - 6, 10, 12, BORDER);
             }
-            let label = if english && i == 0 && value == super::MAX_SPEED {
-                "Max".to_owned()
-            } else if i == 0 {
-                crate::config::speed_label(value)
-            } else {
-                value.to_string()
-            };
+            let label = value.to_string();
             let vw = (SLIDER_VALUE_X1 - SLIDER_VALUE_X0)
                 .max(super::font::line_width(&label, VALUE_SIZE) + 2);
             c.rect(SLIDER_VALUE_X0, track_y, vw, SLIDER_H, VALUE_BG);
@@ -606,6 +630,10 @@ impl Panel {
                 true,
                 YELLOW,
             );
+        }
+
+        if self.room.is_none() {
+            draw_player_funds(c, &cfg.setup, hover);
         }
 
         if let Some(open) = self
@@ -710,8 +738,15 @@ impl Panel {
         if !self.host() && y >= DROP_FLOOR {
             return true;
         }
-        for (i, &(cx, cy)) in CHECK_POS.iter().enumerate() {
-            if self.host() && hit(x, y, cx, cy, CHECK_SIZE, CHECK_SIZE) {
+        if self.room.is_none()
+            && let Some(multiplier) = multiplier_at((x, y))
+        {
+            cfg.setup.player_multiplier = multiplier;
+            return true;
+        }
+
+        for i in 0..CHECK_POS.len() {
+            if self.host() && contains((x, y), check_rect(i)) {
                 cfg.setup.flags[i] = !cfg.setup.flags[i];
                 return true;
             }
@@ -971,7 +1006,7 @@ fn dropdown_y(row: usize, list_h: i32) -> i32 {
 }
 
 // Reuse numeric labels in the visible rows, the seat index, and the pickers.
-fn seat_number(value: u8, unset: &'static str) -> &'static str {
+pub(super) fn seat_number(value: u8, unset: &'static str) -> &'static str {
     if value == 0 {
         return unset;
     }
@@ -993,6 +1028,71 @@ fn hit(x: i32, y: i32, rx: i32, ry: i32, rw: i32, rh: i32) -> bool {
 
 fn hit_col(x: i32, y: i32, col: (i32, i32), row_y: i32) -> bool {
     hit(x, y, col.0, row_y, col.1 - col.0 + 1, ROW_H)
+}
+
+fn check_rect(i: usize) -> Rect {
+    let (x, y) = CHECK_POS[i];
+    let width = CHECK_SIZE + 8 + FLAG_LABELS[i].chars().count() as i32 * TEXT_SIZE as i32;
+    (x, y, width, CHECK_SIZE)
+}
+
+fn multiplier_rect(multiplier: u8) -> Rect {
+    (187 + 53 * i32::from(multiplier - 1), 412, 47, 26)
+}
+
+fn multiplier_at(pos: (i32, i32)) -> Option<u8> {
+    (1..=MAX_PLAYER_MULTIPLIER).find(|&m| contains(pos, multiplier_rect(m)))
+}
+
+pub(super) fn hint(pos: (i32, i32)) -> &'static str {
+    if contains(pos, NAME_RECT) {
+        "點擊修改玩家名稱，按 Enter 確認，Esc 取消。"
+    } else if contains(pos, check_rect(0)) {
+        "快速遊戲下，失去所有主要建築和基地車即判負，無需消滅剩餘部隊。"
+    } else {
+        ""
+    }
+}
+
+fn draw_edit_icon(c: &mut Canvas, hot: bool) {
+    let x = COL_PLAYER.1 - 15;
+    let y = ROW0_Y + 6;
+    let ink = if hot { YELLOW } else { BORDER };
+    for i in 0..8 {
+        c.rect(x + i, y + 8 - i, 3, 3, ink);
+    }
+    c.rect(x + 9, y - 1, 3, 3, ink);
+    c.rect(x - 1, y + 10, 2, 2, ink);
+    c.rect(x - 1, y + 13, 14, 1, ink);
+}
+
+fn draw_player_funds(c: &mut Canvas, setup: &Setup, hover: (i32, i32)) {
+    let (_, y, _, h) = multiplier_rect(1);
+    c.rect(64, y - 7, 552, h + 14, [12, 0, 0, 175]);
+    c.rect(64, y - 7, 552, 1, [129, 41, 25, 255]);
+    c.rect(64, y + h + 6, 552, 1, [129, 41, 25, 255]);
+    super::font::label(c, "玩家開局資金", 71, y + 5, 112, TEXT_SIZE, false, YELLOW);
+    for m in 1..=MAX_PLAYER_MULTIPLIER {
+        let rect @ (x, _, w, _) = multiplier_rect(m);
+        let selected = m == setup.player_multiplier;
+        let hot = contains(hover, rect);
+        let fill = if selected {
+            [136, 12, 0, 255]
+        } else if hot {
+            FILL_HOT
+        } else {
+            FILL
+        };
+        let ink = if selected || hot { YELLOW } else { BORDER };
+        c.rect(x, y, w, h, fill);
+        c.outline(x, y, w, h, ink);
+        if selected {
+            c.rect(x + 2, y + h - 4, w - 4, 2, YELLOW);
+        }
+        super::font::label(c, &format!("{m}×"), x, y + 4, w, TEXT_SIZE, true, ink);
+    }
+    let amount = format!("=  {}", setup.player_credits());
+    super::font::label(c, &amount, 469, y + 4, 142, 16, false, YELLOW);
 }
 
 fn draw_cell_border(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
@@ -1047,7 +1147,7 @@ fn blit_arrow_btn(
     }
 }
 
-fn blit_fit(c: &mut Canvas, img: &Image, x: i32, y: i32, w: i32, h: i32) {
+pub(crate) fn blit_fit(c: &mut Canvas, img: &Image, x: i32, y: i32, w: i32, h: i32) {
     if img.w == 0 || img.h == 0 || w <= 0 || h <= 0 {
         return;
     }
@@ -1098,12 +1198,10 @@ fn blit_scaled(c: &mut Canvas, img: &Image, dst_x: i32, dst_y: i32, dst_w: i32, 
 }
 
 fn slider_grip_x(t: f32, grip_w: i32) -> i32 {
-    // Return grip center so blit left = center - gw/2 keeps the right edge ≤ 480.
-    let gw = grip_w.max(1);
-    let left_min = SLIDER_X0;
-    let left_max = (SLIDER_GRIP_RIGHT - gw).max(left_min);
-    let left = left_min + (t.clamp(0.0, 1.0) * (left_max - left_min) as f32).round() as i32;
-    left + gw / 2
+    let center =
+        TRACK_START + (t.clamp(0.0, 1.0) * (TRACK_END - TRACK_START) as f32).round() as i32;
+    let gw = grip_w.clamp(1, SLIDER_TRACK_W);
+    (center - gw / 2).clamp(SLIDER_X0, SLIDER_X1 + 1 - gw) + gw / 2
 }
 
 fn slider_position(value: u32, min: u32, max: u32) -> f32 {
@@ -1113,8 +1211,8 @@ fn slider_position(value: u32, min: u32, max: u32) -> f32 {
 fn slider_value(x: i32, min: u32, max: u32, increment: u32) -> u32 {
     // Snap to the nearest legal value, including a possibly shorter last step.
     // Keep sub-step precision until the comparison, even for a full u32 range.
-    let pixels = (SLIDER_X1 - SLIDER_X0) as u64;
-    let distance = (x.clamp(SLIDER_X0, SLIDER_X1) - SLIDER_X0) as u64;
+    let pixels = (TRACK_END - TRACK_START) as u64;
+    let distance = (x.clamp(TRACK_START, TRACK_END) - TRACK_START) as u64;
     let target = distance * u64::from(max - min);
     let step = pixels * u64::from(increment);
     let lower = target / step * step;
@@ -1130,7 +1228,7 @@ fn slider_value(x: i32, min: u32, max: u32, increment: u32) -> u32 {
 fn apply_slider(cfg: &mut Config, mp: &MpDialog, kind: SliderKind, x: i32) {
     match kind {
         SliderKind::Speed => {
-            cfg.speed = slider_value(x, 0, super::MAX_SPEED, 1);
+            cfg.speed = slider_value(x, super::MIN_SPEED, super::MAX_SPEED, 1);
         }
         SliderKind::Credits => {
             cfg.setup.credits = slider_value(x, mp.min_money, mp.max_money, mp.money_increment);

@@ -14,18 +14,12 @@ use std::{env, fs, process};
 const DEFAULT_PROFILE: &str = "yuri";
 const DEFAULT_MAP_YURI: &str = "XMP29U2.map";
 const DEFAULT_MAP_RA2: &str = "MP29U2.map";
-pub(crate) const DEFAULT_SPEED: u32 = 6;
-pub(crate) const DEFAULT_CAMPAIGN_SPEED: u32 = 6;
+pub(crate) const DEFAULT_SPEED: u32 = 4;
+/// Two 16 ms clock intervals per simulation step for a new campaign.
+pub(crate) const DEFAULT_CAMPAIGN_SPEED: u32 = 4;
 const DEFAULT_FACTION: u8 = 0;
-pub(crate) const MAX_SPEED: u32 = 9;
-pub(crate) const SPEED_SIX_HZ: u32 = 80;
-
-pub(crate) fn speed_label(level: u32) -> String {
-    match level {
-        MAX_SPEED => "不限速".to_owned(),
-        _ => level.to_string(),
-    }
-}
+pub(crate) const MIN_SPEED: u32 = 1;
+pub(crate) const MAX_SPEED: u32 = 6;
 const MAX_FACTION: u8 = 2;
 
 /// Default skirmish map for a rules pack (RA2 stock vs Yuri expansion).
@@ -55,6 +49,12 @@ pub struct Seat {
     pub team: u8,
 }
 
+pub(crate) const MAX_PLAYER_MULTIPLIER: u8 = 5;
+
+fn default_player_multiplier() -> u8 {
+    1
+}
+
 /// Skirmish setup shared by the menu and battle start.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Setup {
@@ -66,6 +66,9 @@ pub struct Setup {
     #[serde(skip)]
     pub(crate) lan_names: Vec<String>,
     pub credits: u32,
+    /// Applied once to the local player's starting cash, before escort refunds.
+    #[serde(default = "default_player_multiplier")]
+    pub player_multiplier: u8,
     pub unit_count: u32,
     /// Keep player choices when the shell is recreated after a match.
     pub(crate) skirmish_sliders_initialized: bool,
@@ -111,6 +114,7 @@ impl Default for Setup {
             lan_local: 0,
             lan_names: Vec::new(),
             credits: 10_000,
+            player_multiplier: default_player_multiplier(),
             unit_count: 10,
             skirmish_sliders_initialized: false,
             skirmish_map: None,
@@ -124,6 +128,12 @@ impl Default for Setup {
 }
 
 impl Setup {
+    pub(crate) fn player_credits(&self) -> u32 {
+        self.credits.saturating_mul(u32::from(
+            self.player_multiplier.clamp(1, MAX_PLAYER_MULTIPLIER),
+        ))
+    }
+
     pub(crate) fn occupied(&self, row: usize) -> bool {
         self.rows
             .get(row)
@@ -924,8 +934,10 @@ fn parse_difficulty(value: &str) -> Result<Difficulty, String> {
 
 fn parse_speed(value: &str) -> Result<u32, String> {
     let speed = parse_u32(value, "--speed")?;
-    if speed > MAX_SPEED {
-        return Err(format!("--speed must be 0..{MAX_SPEED}, got {speed}"));
+    if !(MIN_SPEED..=MAX_SPEED).contains(&speed) {
+        return Err(format!(
+            "--speed must be {MIN_SPEED}..{MAX_SPEED}, got {speed}"
+        ));
     }
     Ok(speed)
 }
@@ -981,7 +993,7 @@ Options:
   --difficulty LEVEL    Campaign difficulty (easy, normal or hard, default normal)
   --direct              Skip the menu and start immediately
   --external-updates    Leave updates to the launcher (or RERA21_EXTERNAL_UPDATES=1)
-  --speed N             Playback gear 0..{MAX_SPEED} (campaign {DEFAULT_CAMPAIGN_SPEED}, skirmish {DEFAULT_SPEED}, {MAX_SPEED} unlimited)
+  --speed N             Playback gear {MIN_SPEED}..{MAX_SPEED} (default {DEFAULT_SPEED}). Gears run at 12, 15, 20, 30, 45 or 60 steps/s.
   --faction N           Player side 0..1 (ra2) or 0..2 (yuri). Defaults to the campaign side or {DEFAULT_FACTION}
   --frames N            Exit after N presented frames
   --offscreen           Draw without a window (requires --frames). One step per frame by default.

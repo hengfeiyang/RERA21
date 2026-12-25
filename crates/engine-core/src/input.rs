@@ -670,7 +670,9 @@ impl Input {
             }),
             Command::DeployObject => self.issue_deploy_or_unload(cargo.as_deref()),
             Command::AttackMove => {
-                if self.selection_has_mobile(units) {
+                if self.mode == Mode::AttackMove {
+                    self.cancel();
+                } else if self.selection_has_mobile(units) {
                     self.mode = Mode::AttackMove;
                 }
                 None
@@ -1276,7 +1278,9 @@ impl Input {
             } else {
                 (pose.x, pose.y)
             };
-            if !xs.contains(&x) || !ys.contains(&y) {
+            if !(xs.contains(&x) && ys.contains(&y))
+                && !(world.dropping_infantry(unit) && parachute_intersects(pose, &xs, &ys))
+            {
                 continue;
             }
             let Some(selectable) = world.marquee_candidate(unit) else {
@@ -1633,6 +1637,33 @@ impl Input {
         self.last_select = self.selected.last().copied();
     }
 
+    /// Narrow the current selection without adding off-screen or unselected
+    /// units. A vanished representative invalidates the click.
+    pub(crate) fn filter_selected_type(
+        &mut self,
+        units: &[UnitDto],
+        sample: u32,
+        subtract: bool,
+    ) -> bool {
+        let Some(source) = unit_by_sorted_id(units, sample) else {
+            return false;
+        };
+        if source.hp <= 0 || source.side != SIDE_PLAYER || !self.selected.contains(&sample) {
+            return false;
+        }
+        self.selected.retain(|&id| {
+            unit_by_sorted_id(units, id).is_some_and(|u| {
+                u.hp > 0
+                    && u.side == SIDE_PLAYER
+                    && ((u.kind == source.kind && u.type_id == source.type_id) != subtract)
+            })
+        });
+        self.last_select = self.selected.last().copied();
+        self.inspected = None;
+        self.mode = Mode::Normal;
+        true
+    }
+
     /// True when selection includes at least one living own infantry / vehicle.
     fn selection_has_mobile(&self, units: &[UnitDto]) -> bool {
         self.selected.iter().any(|&id| {
@@ -1725,6 +1756,13 @@ impl<'a> WorldView<'a> {
                     .iter()
                     .any(|base| name.trim().eq_ignore_ascii_case(base))
             })
+    }
+
+    fn dropping_infantry(&self, unit: &UnitDto) -> bool {
+        unit.air_height > 0
+            && unit.kind == KIND_INFANTRY
+            && unit.player_commands()
+            && self.session.is_some_and(|s| s.parachuting(unit.id))
     }
 
     fn marquee_candidate(&self, unit: &UnitDto) -> Option<bool> {
@@ -1851,6 +1889,27 @@ pub(crate) fn ground_hit_from(
     footprint_hit(pose, px, py, w, h).then_some(PICK_SCORE)
 }
 
+/// Approximate the stock infantry art in logical pixels above the projected
+/// feet. The canopy centre includes the offset within the sprite itself.
+/// The ground shadow and the future landing cell are not part of this hit.
+fn parachute_intersects(
+    pose: &Pose,
+    xs: &std::ops::RangeInclusive<i32>,
+    ys: &std::ops::RangeInclusive<i32>,
+) -> bool {
+    let dx = pose.x.abs_diff(pose.x.clamp(*xs.start(), *xs.end()));
+    let low = pose.y.saturating_sub(*ys.end());
+    let high = pose.y.saturating_sub(*ys.start());
+    let dy = 60_i32.abs_diff(60_i32.clamp(low, high));
+    (dx <= 9 && low <= 24 && high >= -3)
+        || (dx <= 14 && low <= 49 && high >= 25)
+        || (dx <= 26 && dy <= 13 && dx * dx + 4 * dy * dy <= 26 * 26)
+}
+
+pub(crate) fn parachute_hit(pose: &Pose, x: i32, y: i32) -> bool {
+    parachute_intersects(pose, &(x..=x), &(y..=y))
+}
+
 /// Click between presentations. Rank the same displayed geometry as hover.
 fn hit_unit<'a>(
     px: i32,
@@ -1859,6 +1918,7 @@ fn hit_unit<'a>(
     surface: Option<SurfaceCell>,
 ) -> Option<&'a UnitDto> {
     let mut best = None;
+    let mut airborne = None;
     for (idx, unit) in world.units.iter().enumerate() {
         if unit.hp <= 0 || unit.sortie {
             continue;
@@ -1866,6 +1926,12 @@ fn hit_unit<'a>(
         let Some(pose) = pose_by_id(world.poses, unit.id) else {
             continue;
         };
+        if world.dropping_infantry(unit) {
+            if parachute_hit(pose, px, py) && !unit_is_passenger(world.cargo, unit.id) {
+                airborne = Some(unit);
+            }
+            continue;
+        }
         let size = match unit.kind {
             KIND_INFANTRY | KIND_VEHICLE => (1, 1),
             KIND_BASE => foundation_size(unit, world.catalog, world.session),
@@ -1887,7 +1953,7 @@ fn hit_unit<'a>(
             best = Some(candidate);
         }
     }
-    best.map(|(_, _, idx)| &world.units[idx])
+    airborne.or_else(|| best.map(|(_, _, idx)| &world.units[idx]))
 }
 
 /// Live [`BattleSession::structure_size`] when present; else catalog / type table.
@@ -1956,8 +2022,7 @@ fn unit_is_passenger(cargo: Option<&[CargoDto]>, id: u32) -> bool {
     cargo.iter().any(|c| c.passengers.contains(&id))
 }
 
-fn carrier_has_cargo(cargo: Option<&[CargoDto]>, id: u32) -> bool {
-    // The visible manifest contains at most one group per carrier, in ID order.
+pub(crate) fn carrier_has_cargo(cargo: Option<&[CargoDto]>, id: u32) -> bool {
     cargo.is_some_and(|entries| {
         entries
             .binary_search_by_key(&id, |c| c.carrier)
@@ -2011,6 +2076,13 @@ fn small_map_gives(request: &Request) -> bool {
             | Request::Infiltrate { .. }
             | Request::Demolish { .. }
     )
+}
+
+pub(crate) fn is_mcv(unit: &UnitDto) -> bool {
+    let tid = unit.type_id.as_deref().unwrap_or("").trim();
+    ["MCV", "AMCV", "SMCV", "PCV"]
+        .iter()
+        .any(|name| tid.eq_ignore_ascii_case(name))
 }
 
 fn is_brace_capable(unit: &UnitDto, deployed: Option<&[u32]>) -> bool {

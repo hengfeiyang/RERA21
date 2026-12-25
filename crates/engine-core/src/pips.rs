@@ -14,6 +14,36 @@ const PAD: i32 = 1;
 const DEFAULT_YELLOW: f64 = 0.5;
 const DEFAULT_RED: f64 = 0.25;
 
+pub(crate) fn star_image() -> &'static Image {
+    static STAR: std::sync::OnceLock<Image> = std::sync::OnceLock::new();
+    STAR.get_or_init(|| {
+        let rows = [
+            b"....###....",
+            b"....#H#....",
+            b"...#HHH#...",
+            b"####HHH####",
+            b"#HHHHGGGGG#",
+            b".#HGGGGGG#.",
+            b"..#GGGGG#..",
+            b"..#GGGAG#..",
+            b".#GA###AG#.",
+            b".###...###.",
+        ];
+        let pixels = rows
+            .iter()
+            .flat_map(|row| row.iter())
+            .flat_map(|p| match p {
+                b'#' => [39, 26, 7, 255],
+                b'H' => [255, 248, 151, 255],
+                b'G' => [255, 204, 35, 255],
+                b'A' => [225, 133, 12, 255],
+                _ => [0; 4],
+            })
+            .collect();
+        Image::new(rows[0].len(), rows.len(), pixels)
+    })
+}
+
 /// Cached pip / border art. [`Default`] is empty and draws nothing but brackets.
 #[derive(Clone, Debug)]
 pub struct Pips {
@@ -208,6 +238,24 @@ impl Pips {
         }
     }
 
+    /// Only promoted units show stars. Leave rookie health and group markers alone.
+    #[cfg(test)]
+    fn draw_stars(&self, c: &mut Canvas, (x, y): (i32, i32), kind: u8, type_id: &str, count: u8) {
+        self.draw_stars_at(c, x, self.strip_baseline(y, kind, type_id), count);
+    }
+
+    pub(crate) fn draw_stars_at(&self, c: &mut Canvas, x: i32, baseline: i32, count: u8) {
+        if !matches!(count, 1 | 3) {
+            return;
+        }
+        let star = star_image();
+        let count = i32::from(count);
+        let left = x - (count * 10) / 2;
+        for i in 0..count {
+            c.blit(star, left + i * 10, baseline - 13);
+        }
+    }
+
     pub(crate) fn strip_baseline(&self, foot: i32, kind: u8, type_id: &str) -> i32 {
         let delta = self
             .offsets
@@ -392,6 +440,16 @@ pub(crate) fn wrench_frame(tick: u32, speed: u32) -> usize {
     // Snapshots count completed updates. The first update paints phase zero.
     let phase = tick.saturating_sub(1) % period;
     (phase * 6 / (period - 1)) as usize
+}
+
+/// Center the bonus on the roof. Its rear corner can project onto a unit or
+/// another building behind an asymmetric factory.
+pub(crate) fn draw_factory_star(c: &mut Canvas, at: (i32, i32), (w, h, height): (i32, i32, i32)) {
+    let (back, _, front, _) = roof_corners(at, w, h, height);
+    let x = back.0.saturating_add(front.0) / 2;
+    let y = back.1.saturating_add(front.1) / 2;
+    let star = star_image();
+    c.blit(star, x - star.w as i32 / 2, y - star.h as i32 / 2);
 }
 
 /// Roof diamond: top, right, bottom, left.

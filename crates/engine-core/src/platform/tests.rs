@@ -71,8 +71,7 @@ fn due_batches_share_a_wake_and_yield_to_paint_and_input() {
         let next = pump_due(
             start,
             start + Duration::from_millis(paint_ms),
-            |limit| {
-                assert_eq!(limit, start + Duration::from_millis(paint_ms));
+            || {
                 batches += 1;
                 Some(start)
             },
@@ -94,7 +93,7 @@ fn a_future_tick_or_feedback_barrier_ends_the_slice_immediately() {
         let next = pump_due(
             start,
             start + PAINT_PERIOD,
-            |_| deadlines.next().expect("advanced past the barrier"),
+            || deadlines.next().expect("advanced past the barrier"),
             || start,
         );
         assert_eq!(next, stop);
@@ -114,13 +113,43 @@ fn crossing_a_paired_deadline_requires_a_new_simulation_step() {
 }
 
 #[test]
+fn independent_paints_respect_the_surface_budget_and_skip_missed_refreshes() {
+    for rate in [None, Some(0), Some(1), Some(75_000), Some(144_000)] {
+        assert_eq!(display_period(rate), PAINT_PERIOD);
+    }
+    for rate in [50_000, 59_940, 60_000, 120_000, 240_000] {
+        let period = display_period(Some(rate));
+        assert!(period >= PAINT_PERIOD);
+        let hz = rate.min(60_000);
+        assert!(
+            period.abs_diff(Duration::from_secs_f64(1000.0 / f64::from(hz)))
+                < Duration::from_nanos(4)
+        );
+        let now = Instant::now();
+        assert_eq!(
+            paint_deadline(now, now + period * 4, period),
+            now + period * 5
+        );
+    }
+}
+
+#[test]
 fn frame_deadlines_do_not_accumulate_small_wake_delays() {
     let start = Instant::now();
     let phase = start + Duration::from_micros(321);
-    assert_eq!(paint_deadline(start, phase), start + PAINT_PERIOD);
+    assert_eq!(
+        paint_deadline(start, phase, PAINT_PERIOD),
+        start + PAINT_PERIOD
+    );
     let late = start + PAINT_PERIOD * 6;
-    assert_eq!(paint_deadline(start, late), late + PAINT_PERIOD);
-    assert_eq!(paint_deadline(late, phase), phase + PAINT_PERIOD);
+    assert_eq!(
+        paint_deadline(start, late, PAINT_PERIOD),
+        late + PAINT_PERIOD
+    );
+    assert_eq!(
+        paint_deadline(late, phase, PAINT_PERIOD),
+        phase + PAINT_PERIOD
+    );
 }
 
 #[test]

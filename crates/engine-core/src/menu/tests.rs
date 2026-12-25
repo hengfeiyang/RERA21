@@ -377,14 +377,15 @@ fn options_adjusts_speed_and_press_release_must_match_row() {
     let root = temp_root("options");
     let lib = open_yuri_lib(&root);
     let mut cfg = base_cfg(&root);
+    cfg.speed = 4;
     let mut menu = Menu::new(&lib, &cfg);
     assert!(!click_rail(&mut menu, &mut cfg, &lib, MAIN_OPTIONS));
     assert_eq!(menu.page(), "options");
 
     assert!(!click_rail(&mut menu, &mut cfg, &lib, 1));
-    assert_eq!(cfg.speed, 7);
+    assert_eq!(cfg.speed, 5);
     assert!(!click_rail(&mut menu, &mut cfg, &lib, 0));
-    assert_eq!(cfg.speed, 6);
+    assert_eq!(cfg.speed, 4);
 
     // Press row 1, release on row 0 → no activate.
     let (px1, py1) = phys_of_logic(
@@ -394,7 +395,16 @@ fn options_adjusts_speed_and_press_release_must_match_row() {
     let (px0, py0) = phys_of_logic((RAIL_X0 + RAIL_X1) / 2, RAIL_Y0 + RAIL_ROW_H / 2);
     assert!(!menu.pointer("down", px1, py1, &mut cfg, &lib));
     assert!(!menu.pointer("up", px0, py0, &mut cfg, &lib));
-    assert_eq!(cfg.speed, 6);
+    assert_eq!(cfg.speed, 4);
+
+    for _ in 0..8 {
+        menu.key("ArrowDown", &mut cfg);
+    }
+    assert_eq!(cfg.speed, MIN_SPEED);
+    for _ in 0..8 {
+        menu.key("ArrowUp", &mut cfg);
+    }
+    assert_eq!(cfg.speed, MAX_SPEED);
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -585,9 +595,9 @@ fn skirmish_reopens_confirmed_map_and_seats_before_or_after_start() {
     assert_eq!(reopened.map, map.name);
 
     click_logic(&mut menu, &mut cfg, &lib, 75, 378); // superweapons
-    click_logic(&mut menu, &mut cfg, &lib, 481, 298); // fastest
-    click_logic(&mut menu, &mut cfg, &lib, 401, 325); // min credits
-    click_logic(&mut menu, &mut cfg, &lib, 401, 352); // min units
+    click_logic(&mut menu, &mut cfg, &lib, 558, 298); // fastest
+    click_logic(&mut menu, &mut cfg, &lib, 558, 325); // max credits
+    click_logic(&mut menu, &mut cfg, &lib, 408, 352); // min units
     assert!(menu.take_skirmish().is_some());
     click_rail(&mut menu, &mut cfg, &lib, 2);
     click_logic(&mut menu, &mut cfg, &lib, 400, 134);
@@ -633,7 +643,7 @@ fn explicit_map_and_campaign_launches_never_queue_lobby_writes() {
         if let Some(map) = flag.strip_prefix("--map=") {
             assert_eq!(menu.maps.name(false), map);
         }
-        click_logic(&mut menu, &mut cfg, &lib, 481, 298);
+        click_logic(&mut menu, &mut cfg, &lib, 558, 298);
         assert_eq!(cfg.setup.skirmish_map, Some(menu.maps.skirmish_map()));
         assert_eq!(cfg.speed, MAX_SPEED);
         assert!(menu.take_skirmish().is_none());

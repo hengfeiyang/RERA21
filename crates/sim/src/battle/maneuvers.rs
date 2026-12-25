@@ -95,6 +95,14 @@ impl Battle {
     }
 
     fn idle_assault_member(&self, side: u8, id: u32) -> Option<usize> {
+        self.ai_combatant(side, id).filter(|&i| {
+            let agent = &self.agents[i];
+            (agent.order == Order::Idle && agent.maneuver == Maneuver::None)
+                || self.walking_to_post(i)
+        })
+    }
+
+    fn ai_combatant(&self, side: u8, id: u32) -> Option<usize> {
         if self.campaign || self.winner.is_some() || side == SIDE_PLAYER || !self.is_combatant(side)
         {
             return None;
@@ -110,8 +118,6 @@ impl Battle {
             && !agent.hunting
             && agent.garrison_target.is_none()
             && agent.engineer_target.is_none()
-            && ((agent.order == Order::Idle && agent.maneuver == Maneuver::None)
-                || self.walking_to_post(i))
             && !self.in_factory_exit(i)
             && self.unit_mobile(i)
             && self.has_weapon(i)
@@ -126,6 +132,84 @@ impl Battle {
         matches!(agent.order, Order::Move { .. })
             && agent.maneuver == Maneuver::GuardMove
             && self.is_area_watch(i)
+    }
+
+    /// Direct a recruited assault member. Advance toward a known enemy base
+    /// unless the weapon requires an explicit target. Mobile contacts must
+    /// always be local, including for weapons without passive acquisition.
+    pub fn ai_resume_assault(&mut self, side: u8, id: u32, enemy: u8, sight: u16) -> bool {
+        let Some(i) = self.ai_combatant(side, id) else {
+            return false;
+        };
+        if self.agents[i].maneuver != Maneuver::None
+            || !self.skirmish_configured()
+            || !self.hostile(side, enemy)
+        {
+            return false;
+        }
+        let source = self.units[i];
+        let sight = i32::from(self.effective_sight_cells(id, sight));
+        match self.agents[i].order {
+            Order::Idle => {}
+            Order::Attack { target } => {
+                // A slow attacker can otherwise spend an entire match following
+                // a fast miner. Preserve a viable shot, and allow one cell of
+                // slack at the sight boundary to avoid repeated order changes.
+                let Some(t) = self.index_of(target) else {
+                    return false;
+                };
+                let u = self.units[t];
+                let distance = chebyshev(source.x, source.y, u.x, u.y);
+                if u.kind == KIND_BASE
+                    || distance <= sight + 1
+                    || self.in_attack_range(i, t, distance)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let mut best = None;
+        for (t, u) in self.units.iter().enumerate() {
+            if u.hp <= 0 || u.side != enemy || u.in_parasite_limbo() {
+                continue;
+            }
+            let passive = !self.auto_candidate(t);
+            if !self.acquisition_candidate(i, t) {
+                continue;
+            }
+            let (w, h) = self.structure_size(u.id).unwrap_or((1, 1));
+            let nearest_x = source.x.clamp(u.x, u.x + w - 1);
+            let nearest_y = source.y.clamp(u.y, u.y + h - 1);
+            let distance = chebyshev(source.x, source.y, nearest_x, nearest_y);
+            let distant = distance > sight;
+            if (distant && u.kind != KIND_BASE)
+                || !self.auto_target_visible(i, t)
+                || !(self.can_engage_target(i, t) || self.c4_pair(i, t))
+            {
+                continue;
+            }
+            let key = (distant, passive, distance, u.id, t);
+            if best.is_none_or(|prior| key < prior) {
+                best = Some(key);
+            }
+        }
+        let Some((distant, _, _, target, ti)) = best else {
+            return false;
+        };
+        if distant && !self.agents[i].no_passive {
+            let u = self.units[ti];
+            if matches!(self.agents[i].order, Order::Attack { .. }) {
+                self.assign_attack_order(i, Order::Idle);
+            }
+            return self.ai_attack_move_for(side, &[id], u.x, u.y) != 0;
+        }
+        self.order_ids.clear();
+        self.order_ids.push(id);
+        self.cancel_boarding_for_orders();
+        turret::cancel_body_turning(&mut self.agents[i].body);
+        self.assign_explicit_attack(i, target);
+        true
     }
 
     /// A recruited weapon without passive acquisition needs a specific order.

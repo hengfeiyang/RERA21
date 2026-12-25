@@ -148,6 +148,44 @@ fn sample(c: &Canvas, x: i32, y: i32) -> [u8; 4] {
 }
 
 #[test]
+fn rookie_ranks_do_not_draw_over_existing_markers() {
+    let pips = Pips::default();
+    let mut canvas = Canvas::new();
+    canvas.clear([7, 8, 9, 255]);
+    let before = canvas.pixels.clone();
+    pips.draw_stars(&mut canvas, (100, 125), 0, "GI", 0);
+    pips.draw_stars(&mut canvas, (200, 126), 1, "MTNK", 0);
+    pips.draw_stars(&mut canvas, (300, 126), 1, "MTNK", 2);
+    assert_eq!(canvas.pixels, before);
+}
+
+#[test]
+fn stars_center_promoted_ranks_and_leave_the_health_bar_clear() {
+    let pips = Pips::default();
+    let mut canvas = Canvas::new();
+    for count in [1, 3] {
+        canvas.clear([0; 4]);
+        pips.draw_stars(&mut canvas, (100, 125), 0, "GI", count);
+        let gold: Vec<_> = (75..125)
+            .filter(|&x| sample(&canvas, x, 88)[3] != 0)
+            .collect();
+        let left = 100 - 5 * i32::from(count);
+        assert_eq!(gold.len(), 3 * usize::from(count));
+        assert_eq!(gold[0], left + 4);
+        assert!((75..125).all(|x| sample(&canvas, x, 98)[3] == 0));
+    }
+}
+
+#[test]
+fn factory_star_follows_the_center_of_an_asymmetric_roof() {
+    let mut canvas = Canvas::new();
+    canvas.clear([0; 4]);
+    draw_factory_star(&mut canvas, (300, 300), (5, 3, 4));
+    assert_eq!(sample(&canvas, 330, 285), [255, 204, 35, 255]);
+    assert_eq!(sample(&canvas, 300, 225)[3], 0);
+}
+
+#[test]
 fn default_is_empty_and_hp_zero_skips_unit_draw() {
     let pips = Pips::default();
     let mut c = Canvas::new();

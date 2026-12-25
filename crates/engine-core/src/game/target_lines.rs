@@ -5,10 +5,13 @@
 //! Accepted moves replace the visible target on the next simulation step.
 //! Confirmed Move cells keep the final stride visible during interpolation.
 
+mod cue;
+
 use crate::canvas::Canvas;
 use crate::motion::Pose;
 use crate::terrain::Terrain;
-use rera21_match::battle::{BattleSession, OrderTarget, Request, UnitDto};
+use rera21_match::battle::{BattleSession, FeedbackPulse, OrderTarget, Request, UnitDto};
+use web_time::Instant;
 
 #[cfg(test)]
 const VIEW_W: i32 = 1112;
@@ -31,6 +34,7 @@ pub(super) struct DrawView<'a> {
     pub(super) units: &'a [UnitDto],
     pub(super) session: &'a BattleSession,
     pub(super) tick: u32,
+    pub(super) now: Instant,
     pub(super) match_over: bool,
     pub(super) show_action_lines: bool,
 }
@@ -104,6 +108,7 @@ impl SavedLines {
 /// Per-frame overlay of active player Move / Attack orders for the selection.
 #[derive(Default)]
 pub(super) struct TargetLines {
+    cue: Option<cue::Cue>,
     start_tick: Option<u32>,
     next_serial: u32,
     /// Explicit Move cells recorded after a successful order, keyed by id.
@@ -137,7 +142,16 @@ impl TargetLines {
         if !self.active(tick) {
             self.confirmed.clear();
         }
+        self.cue = None;
         self.start_tick = Some(tick);
+    }
+
+    /// One marker per accepted order, even for a large selection. This must
+    /// never acknowledge a pending line or enter the saved order history.
+    pub(super) fn acknowledge(&mut self, now: Instant, feedback: &[FeedbackPulse], advance: bool) {
+        self.cue = feedback
+            .iter()
+            .find_map(|&pulse| cue::Cue::new(pulse, now, advance));
     }
 
     /// Reissuing an identical order is a new gesture. Simulation steps and
@@ -304,6 +318,14 @@ impl TargetLines {
                     }
                 }
             }
+        }
+        if view.match_over {
+            self.cue = None;
+        }
+        if view.show_action_lines
+            && let Some(cue) = self.cue
+        {
+            cue.draw(c, &view, selected);
         }
         if !self.begin_frame(view.tick, view.match_over) {
             return false;

@@ -145,8 +145,10 @@ impl super::BattleSession {
         pool.into_iter().nth(slot as usize).map(|&(index, _)| index)
     }
 
-    pub(super) fn award_crate_vehicle(&mut self, grant: CrateGrant) {
-        let placed = self.reward_type(grant).is_some_and(|index| {
+    // Return the actual placement or its cash replacement. The HUD must
+    // never reroll the vehicle pool or assume placement succeeded.
+    pub(super) fn award_crate_vehicle(&mut self, grant: CrateGrant) -> Result<u16, i32> {
+        let placed = self.reward_type(grant).filter(|&index| {
             let Some(t) = self
                 .rules
                 .as_ref()
@@ -157,10 +159,12 @@ impl super::BattleSession {
             let new = NewUnit::from(t);
             self.place_mobile(grant.side, i32::from(grant.x), i32::from(grant.y), &new)
         });
-        if let Some(battle) = &mut self.battle {
-            let credits = battle.field_finish_unit_reward(grant, placed);
-            self.credit_pickup(grant.side, credits);
-        }
+        let Some(battle) = &mut self.battle else {
+            return Err(0);
+        };
+        let credits = battle.field_finish_unit_reward(grant, placed.is_some());
+        self.credit_pickup(grant.side, credits);
+        placed.ok_or(credits)
     }
 }
 

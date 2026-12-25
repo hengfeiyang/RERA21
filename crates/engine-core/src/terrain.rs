@@ -971,7 +971,11 @@ impl Terrain {
             let cell = &self.cells[tile.cell];
             let art = &self.arts[cell.art];
             let (x, y, ..) = tile.area;
-            art.runs.blit(c, &art.image, (x, y), tile.gain);
+            if tile.gain.iter().any(|&g| g > 4096) {
+                c.blit_terrain(&art.image, x, y, tile.gain);
+            } else {
+                art.runs.blit(c, &art.image, (x, y), tile.gain);
+            }
             if let Some(depth) = surface.as_deref_mut() {
                 depth.tile(art, x, y, cell.z);
             }

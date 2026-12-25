@@ -2751,6 +2751,44 @@ fn infiltration_updates_already_visible_cards_per_factory() {
 }
 
 #[test]
+fn training_preview_tracks_local_factory_classes_and_resets_on_restart() {
+    let mut body = factory_delivery_start();
+    let rules = &mut body["rules"];
+    rules["InfantryTypes"] = json!([["0", "GI"], ["1", "SPY"]]);
+    rules["GI"] = json!([["Strength", "100"], ["Trainable", "yes"]]);
+    rules["SPY"] = json!([["Strength", "50"], ["Trainable", "no"]]);
+    rules["VehicleTypes"] = json!([["0", "MTNK"], ["1", "SHIP"]]);
+    rules["SHIP"] = json!([["Strength", "600"], ["Naval", "yes"], ["Trainable", "yes"]]);
+    let mut s = BattleSession::new();
+    assert!(matches!(
+        handle(&mut s, &body),
+        BattleResponse::State { .. }
+    ));
+    for id in ["GAPILE", "GAWEAP", "GI", "MTNK"] {
+        assert!(!s.veteran_production(id));
+    }
+    s.factory.add_veteran_type(1);
+    s.factory.add_veteran_type(1);
+    for id in ["GAPILE", "GI"] {
+        assert!(s.veteran_production(id), "{id}");
+    }
+    for id in ["GAWEAP", "MTNK", "SPY", "GACNST", "missing"] {
+        assert!(!s.veteran_production(id), "{id}");
+    }
+    s.factory.add_veteran_type(2);
+    for id in ["GAWEAP", "MTNK"] {
+        assert!(s.veteran_production(id), "{id}");
+    }
+    assert!(!s.veteran_production("SHIP"));
+    assert!(matches!(
+        handle(&mut s, &body),
+        BattleResponse::State { .. }
+    ));
+    assert!(!s.veteran_production("GI"));
+    assert!(!s.veteran_production("GAWEAP"));
+}
+
+#[test]
 fn factory_rank_is_idempotent_and_preserves_an_equipped_unit() {
     let mut body = start_body();
     body["rules"] = rules_sections();
@@ -10535,6 +10573,206 @@ fn place_unexplored_footprint_keeps_ready_and_defers_to_not_ready() {
         panic!("expected successful place, got {placed:?}");
     };
     assert!(current.is_none());
+}
+
+#[test]
+fn unit_crate_spawns_a_bound_vehicle_or_reports_the_actual_cash_fallback() {
+    for fixed in ["none", "FIXED", "MISSING"] {
+        let mut body = delivery_place_start();
+
+        body["rules"]["CrateRules"] = json!([["UnitCrateType", fixed]]);
+        body["rules"]["VehicleTypes"] = json!([["0", "GOOD"], ["1", "FIXED"]]);
+        for (name, flag) in [("GOOD", "yes"), ("FIXED", "no")] {
+            body["rules"][name] = json!([
+                ["Strength", "420"],
+                ["Cost", "700"],
+                ["Speed", "6"],
+                ["CrateGoodie", if fixed == "MISSING" { "no" } else { flag }],
+                ["Primary", "Cannon"]
+            ]);
+        }
+        body["rules"]["Cannon"] = json!([["Damage", "30"], ["Range", "5"], ["ROF", "30"]]);
+        body["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":3,"side":0,"kind":1,"x":3,"y":5,"hp":200}));
+        let mut s = BattleSession::new();
+        assert!(matches!(
+            handle(&mut s, &body),
+            BattleResponse::State { .. }
+        ));
+        let b = s.battle.as_mut().unwrap();
+        let initial = b.credits();
+        assert!(b.field_spawn_crate(4, 5, PowerupKind::Unit, 0, false, false));
+        s.dispatch(Request::Move {
+            ids: vec![3],
+            x: 4,
+            y: 5,
+        });
+        for _ in 0..8 {
+            s.step(MAX_TICKS, &[]);
+        }
+        let notices: Vec<_> = s.drain_crate_rewards().collect();
+        assert_eq!(notices.len(), 1);
+        let receipt = &notices[0];
+        let b = s.battle.as_ref().unwrap();
+        if fixed == "MISSING" {
+            assert_eq!(receipt.kind, PowerupKind::Money);
+            assert_eq!(b.credits() - initial, receipt.data as u32);
+            assert!(receipt.data > 0);
+            assert_eq!(b.units().len(), 3);
+        } else {
+            let name = if fixed == "none" { "GOOD" } else { "FIXED" };
+            assert_eq!(receipt.kind, PowerupKind::Unit);
+            assert_eq!(receipt.unit_type.as_deref(), Some(name));
+            let unit = b.units().iter().find(|u| u.id > 3).unwrap();
+            assert_eq!((unit.hp, unit.side), (420, SIDE_PLAYER));
+            assert_eq!(s.unit_meta[&unit.id].type_id.as_deref(), Some(name));
+            assert!(s.next_id > unit.id);
+        }
+    }
+}
+
+#[test]
+fn two_promotion_crates_show_veteran_then_elite_and_max_rank_falls_back_to_cash() {
+    let mut body = delivery_place_start();
+
+    body["rules"]["InfantryTypes"] = json!([["0", "GI"]]);
+    body["rules"]["GI"] = json!([
+        ["IsSelectableCombatant", "yes"],
+        ["Cost", "200"],
+        ["Strength", "125"],
+        ["Speed", "4"]
+    ]);
+    body["types"]["3"] = json!("GI");
+    body["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":3,"side":0,"kind":0,"x":3,"y":5,"hp":125}));
+    let mut session = BattleSession::new();
+    assert!(matches!(
+        handle(&mut session, &body),
+        BattleResponse::State { .. }
+    ));
+    assert_eq!(session.unit_rank(3), 0);
+    for (x, rank) in [(4, 1), (5, 2), (6, 2)] {
+        let battle = session.battle.as_mut().unwrap();
+        assert!(battle.field_spawn_crate(x, 5, PowerupKind::Veteran, 1, false, false));
+        session.dispatch(Request::Move {
+            ids: vec![3],
+            x,
+            y: 5,
+        });
+        for _ in 0..8 {
+            session.step(MAX_TICKS, &[]);
+        }
+        assert_eq!(session.unit_rank(3), rank);
+    }
+    let rewards: Vec<_> = session.drain_crate_rewards().collect();
+    assert_eq!(rewards.len(), 3);
+    assert!(rewards[2].data > 0);
+    assert_eq!(
+        rewards.iter().map(|r| (r.kind, r.rank)).collect::<Vec<_>>(),
+        [
+            (PowerupKind::Veteran, Some(1)),
+            (PowerupKind::Veteran, Some(2)),
+            (PowerupKind::Money, None),
+        ]
+    );
+}
+
+#[test]
+fn replay_applies_pickups_without_reviving_old_receipts() {
+    let mut body = delivery_place_start();
+    body["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":3,"side":0,"kind":1,"x":3,"y":5,"hp":200}));
+    let mut session = BattleSession::new();
+    assert!(matches!(
+        handle(&mut session, &body),
+        BattleResponse::State { .. }
+    ));
+    let battle = session.battle.as_mut().unwrap();
+    let initial = battle.credits();
+    assert!(battle.field_spawn_crate(4, 5, PowerupKind::Money, 1000, false, false));
+    session.dispatch(Request::Move {
+        ids: vec![3],
+        x: 4,
+        y: 5,
+    });
+    assert!(session.advance_saved(MAX_TICKS * 8, &[]));
+    assert!(session.battle.as_ref().unwrap().credits() > initial);
+    assert_eq!(session.drain_crate_rewards().count(), 0);
+}
+
+#[test]
+fn local_crate_rewards_survive_a_batch_in_order_and_drain_once() {
+    let mut body = delivery_place_start();
+
+    body["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":3,"side":0,"kind":1,"x":3,"y":5,"hp":200}));
+    let mut session = BattleSession::new();
+    assert!(matches!(
+        handle(&mut session, &body),
+        BattleResponse::State { .. }
+    ));
+    let b = session.battle.as_mut().unwrap();
+    let initial = b.credits();
+    for x in [4, 5] {
+        assert!(b.field_spawn_crate(x, 5, PowerupKind::Money, 1000, false, false));
+    }
+    for x in [4, 5] {
+        session.dispatch(Request::Move {
+            ids: vec![3],
+            x,
+            y: 5,
+        });
+        for _ in 0..8 {
+            session.step(MAX_TICKS, &[]);
+        }
+    }
+    let earned = session.battle.as_ref().unwrap().credits() - initial;
+    let rewards: Vec<_> = session.drain_crate_rewards().collect();
+    assert_eq!(rewards.len(), 2);
+    assert!(
+        rewards
+            .iter()
+            .all(|r| r.kind == PowerupKind::Money && r.data > 0)
+    );
+    assert_eq!(earned, rewards.iter().map(|r| r.data as u32).sum::<u32>());
+    assert_eq!(session.drain_crate_rewards().count(), 0);
+}
+
+#[test]
+fn ai_money_crates_reach_the_collecting_house_without_a_player_notice() {
+    let mut body = delivery_place_start();
+    body["skirmishAi"] = json!(true);
+
+    let mut s = BattleSession::new();
+    assert!(matches!(
+        handle(&mut s, &body),
+        BattleResponse::State { .. }
+    ));
+    s.step(1, &[]);
+    let initial_ai = s.opponents[0].credits();
+    let b = s.battle.as_mut().unwrap();
+    let initial_local = b.credits();
+    assert!(b.field_spawn_crate(10, 9, PowerupKind::Money, 2000, false, false));
+    b.ai_move_for(1, &[2], 10, 9);
+    for _ in 0..8 {
+        s.step(MAX_TICKS, &[]);
+    }
+    assert!(s.battle.as_ref().unwrap().field_crates().is_empty());
+    assert_eq!(s.drain_crate_rewards().count(), 0);
+    assert_eq!(s.battle.as_ref().unwrap().credits(), initial_local);
+    assert!(s.opponents[0].credits() > initial_ai);
+    assert_eq!(
+        s.settlement.players().seat(1).credits,
+        s.opponents[0].credits()
+    );
 }
 
 fn delivery_place_start() -> serde_json::Value {

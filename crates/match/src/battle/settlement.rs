@@ -37,6 +37,17 @@ struct Decision {
     defeated: Vec<u8>,
 }
 
+/// Only the offline desktop opts in. A local wipe can show interim standings
+/// without finalizing the simulation or drawing victory bonuses for both sides.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Spectator {
+    #[default]
+    Disabled,
+    Eligible,
+    Standings,
+    Live,
+}
+
 /// Per-match skirmish settlement state (seat order + sticky defeats + lifecycle).
 pub(super) struct Settlement {
     seats: Vec<SkirmishSeat>,
@@ -45,6 +56,7 @@ pub(super) struct Settlement {
     players: Players,
     savour_ticks: u32,
     decision: Option<Decision>,
+    spectator: Spectator,
 }
 
 impl Default for Settlement {
@@ -63,6 +75,7 @@ impl Settlement {
             players: Players::from_seats(&roster, false, true),
             savour_ticks: 0,
             decision: None,
+            spectator: Spectator::Disabled,
         }
     }
 
@@ -85,6 +98,39 @@ impl Settlement {
 
     pub(super) fn savour_delay(&self) -> u32 {
         self.savour_ticks
+    }
+
+    pub(super) fn enable_spectating(&mut self) {
+        if self.spectator == Spectator::Disabled
+            && self.seats.len() >= 3
+            && self
+                .seats
+                .iter()
+                .all(|s| (s.side == SIDE_PLAYER) == (s.cpu == 0))
+            && self.players.seat(SIDE_PLAYER).is_combatant()
+        {
+            self.spectator = Spectator::Eligible;
+        }
+    }
+
+    pub(super) fn interim_standings(&self) -> bool {
+        self.spectator == Spectator::Standings
+    }
+
+    pub(super) fn watching(&self) -> bool {
+        self.spectator == Spectator::Live
+    }
+
+    pub(super) fn set_watching(&mut self, live: bool) -> bool {
+        if self.decision.is_some() {
+            return false;
+        }
+        self.spectator = match (self.spectator, live) {
+            (Spectator::Standings, true) => Spectator::Live,
+            (Spectator::Live, false) => Spectator::Standings,
+            _ => return false,
+        };
+        true
     }
 
     pub(super) fn announcement(&self) -> Option<u8> {
@@ -122,7 +168,7 @@ impl Settlement {
             return;
         }
 
-        if self.decision.is_some() {
+        if self.decision.is_some() || self.interim_standings() {
             return;
         }
 
@@ -388,6 +434,15 @@ impl Settlement {
             .decision
             .take()
             .map_or_else(|| self.end_result(b), |d| d.result);
+        if self.spectator == Spectator::Eligible
+            && self.defeated(SIDE_PLAYER)
+            && !self.players.seat(SIDE_PLAYER).resigned
+            && !self.players.seat(SIDE_PLAYER).dropped
+            && self.hostility_remains(b)
+        {
+            self.spectator = Spectator::Standings;
+            return;
+        }
         b.finish_skirmish(result);
         for seat in &self.seats {
             if !self.defeated(seat.side) {
@@ -397,8 +452,26 @@ impl Settlement {
         }
     }
 
+    pub(super) fn hostility_remains(&self, battle: &Battle) -> bool {
+        let alive = self
+            .seats
+            .iter()
+            .map(|s| s.side)
+            .filter(|&s| !self.defeated(s));
+        for a in alive.clone() {
+            if alive.clone().any(|b| a != b && battle.hostile(a, b)) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn should_end(&self, b: &Battle) -> bool {
-        !self.human_hostility_remains(b)
+        if self.watching() {
+            !self.hostility_remains(b)
+        } else {
+            !self.human_hostility_remains(b)
+        }
     }
 
     /// Dialog result: 0 if the local player is not defeated or still has an undefeated ally.

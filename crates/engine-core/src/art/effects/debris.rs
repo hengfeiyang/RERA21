@@ -1,5 +1,7 @@
 //! Vehicle and building destruction is a combat event, independent of the last hit.
 //! Keep the explosion and any thrown parts on the simulation timeline.
+mod scatter;
+
 use super::{Art, Canvas, Clip, CombatVisual, Image, Ini, Library, Terrain, flag_yes, paint};
 use crate::art::{KIND_VEHICLE, SpritePose, in_type_list};
 use crate::canvas::{as_pixels, as_pixels_mut};
@@ -14,6 +16,7 @@ pub(super) struct Debris {
     metallic: Option<Rc<Plan>>,
     parts: HashMap<String, Option<Rc<Part>>>,
     flying: Vec<Fragment>,
+    scrap: Vec<scatter::Scrap>,
 }
 
 // Preserve the simulation's slot order, including missing assets. Decode
@@ -418,6 +421,17 @@ impl Art {
         loss: &Loss,
     ) -> Option<Rc<Clip>> {
         let plan = self.loss_plan(tid);
+        if loss.pieces.is_empty() {
+            // An unfolded yard can still carry the MCV's empty parts table.
+            // Only fill a guaranteed shortfall. An empty random roll or a
+            // voxel budget is authoritative even when art is available.
+            let missing_minimum = matches!(event.kind, super::CombatVisualKind::BuildingDeath)
+                && number(&self.rules, tid, "MinDebris", 0.) >= 1.
+                && names(self.rules.get(tid, "DebrisTypes")).next().is_none();
+            if plan.pieces.is_empty() || missing_minimum {
+                self.scatter_scrap(lib, event, tid, loss.origin);
+            }
+        }
         self.queue_combat_loss(lib, &plan, event, loss)
     }
 
@@ -475,6 +489,19 @@ impl Art {
         });
     }
 
+    // Small stock fragments request TWLT024. If the pack only supplies
+    // TWLT026, use that flash on its own clock. A missing animation has
+    // no simulation lifetime to follow. Preserve custom art when present.
+    fn fragment_clip(&mut self, lib: &Library, name: &str, id: u64) -> Option<(Rc<Clip>, u64)> {
+        if let Some(clip) = self.clip(lib, name) {
+            return Some((clip, id));
+        }
+        if name.eq_ignore_ascii_case("TWLT024") {
+            return self.clip(lib, "TWLT026").map(|clip| (clip, 0));
+        }
+        None
+    }
+
     pub(crate) fn note_fragment_effect(
         &mut self,
         lib: &Library,
@@ -484,7 +511,8 @@ impl Art {
         let Ok(name) = std::str::from_utf8(&event.name) else {
             return;
         };
-        let Some(clip) = self.clip(lib, name.trim_end_matches(char::from(0))) else {
+        let name = name.trim_end_matches(char::from(0));
+        let Some((clip, clock)) = self.fragment_clip(lib, name, event.animation_id) else {
             return;
         };
         let [x, y, _] = event.position;
@@ -494,7 +522,7 @@ impl Art {
             project(event.position),
             (x, y, land.z_at(x, y)),
             event.tick,
-            event.animation_id,
+            clock,
             &clip,
         );
     }
@@ -509,21 +537,23 @@ impl Art {
         airborne: bool,
     ) {
         let flying = std::mem::take(&mut self.effects.debris.flying);
-        for piece in &flying {
-            let e = piece.event;
+        let scrap = std::mem::take(&mut self.effects.debris.scrap);
+        let simulated = flying
+            .iter()
+            .filter_map(|p| Some((&p.part, p.event, p.sample?)));
+        for (part, e, sample) in simulated.chain(scrap.iter().map(|p| (&p.part, p.event, p.sample)))
+        {
             if matches!(e.kind, super::CombatVisualKind::AirLoss { .. }) != airborne {
                 continue;
             }
-            let Some(sample) = piece.sample else { continue };
             let mut position = sample.position;
             // The initial SHP image is ten leptons below the bounce origin.
-            if !sample.stationary && sample.age == 0 && matches!(piece.part.body, Body::Frames(..))
-            {
+            if !sample.stationary && sample.age == 0 && matches!(part.body, Body::Frames(..)) {
                 position[2] -= 10;
             }
             let pos = project(position);
             let (x, y) = (556 + pos.0 - cam.0, 480 + pos.1 - cam.1);
-            match &piece.part.body {
+            match &part.body {
                 Body::Frames(clip, cycle, shadows) => {
                     let i = cycle.image_at(sample.age, sample.delay);
                     let shadow_y = y + lift(position[2] - sample.floor);
@@ -573,6 +603,7 @@ impl Art {
             }
         }
         self.effects.debris.flying = flying;
+        self.effects.debris.scrap = scrap;
     }
 }
 

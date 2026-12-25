@@ -496,6 +496,21 @@ impl Opponent {
             return;
         }
         if live.battle.skirmish_configured() {
+            let interval = match self.level {
+                3 => 30,
+                2 => 45,
+                _ => 75,
+            };
+            if self.ai_clock % interval == u32::from(self.side) % interval {
+                // Reassess only dispatched squads that finished an order
+                // or lost contact with a mobile target.
+                if let Some(enemy) = self.threat.enemy() {
+                    for id in self.triggers.deployed_attackers() {
+                        let sight = live.meta.get(&id).and_then(|m| m.sight).unwrap_or_default();
+                        live.battle.ai_resume_assault(self.side, id, enemy, sight);
+                    }
+                }
+            }
             // Real battle clock only — do not advance a local counter past the gate.
             if self.planning_due(live.battle.tick_count()) {
                 self.plan(live.battle, rules, live.meta, share);

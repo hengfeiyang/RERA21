@@ -1,5 +1,5 @@
 //! Folder for the settings the player changes in the client. It is separate from the mounted game data.
-use crate::config::{Config, MAX_SPEED, Seat};
+use crate::config::{Config, MAX_SPEED, MIN_SPEED, Seat};
 use rera21_match::battle::SkirmishAssists;
 #[cfg(not(target_arch = "wasm32"))]
 use std::ffi::OsString;
@@ -78,7 +78,7 @@ impl Skirmish {
             }
         }
         if saved.map.name.is_empty()
-            || saved.speed > MAX_SPEED
+            || !(MIN_SPEED..=MAX_SPEED).contains(&saved.speed)
             || !crate::config::valid_rows(&saved.rows, &cfg.profile, capacity)
         {
             return None;
