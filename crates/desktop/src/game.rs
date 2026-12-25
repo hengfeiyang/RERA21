@@ -11,6 +11,7 @@ mod panels;
 mod results;
 pub(crate) mod saves;
 mod startup;
+mod strip;
 mod target_lines;
 
 use crate::art::Art;
@@ -54,7 +55,7 @@ const TILE_HALF_H: i32 = 15;
 const EDGE_SPEED: f64 = 0.55;
 const CAM_KEY_STEP: i32 = 48;
 const MAX_STEP_BATCH: u32 = 8;
-use crate::config::MAX_SPEED;
+use crate::config::{MAX_SPEED, MIN_SPEED};
 pub(crate) const BAR_Y0: i32 = 928;
 
 /// Where the active left-button gesture began (blocks cross-HUD misfires).
@@ -108,6 +109,7 @@ pub struct Game {
     hud: Hud,
     /// Bottom command bar; loaded after `select_side`, released on leave.
     bar: Option<crate::bottom::Bar>,
+    strip: strip::Strip,
     clock: LocalPace,
     match_time: MatchTime,
     range_clock: scene::RangeClock,
@@ -317,6 +319,7 @@ impl Game {
             motion: Motion::default(),
             hud: Hud::default(),
             bar: None,
+            strip: strip::Strip::default(),
             clock,
             match_time: MatchTime::default(),
             range_clock: scene::RangeClock::default(),
@@ -441,6 +444,18 @@ impl Game {
             return;
         }
         let zone = pointer_zone(x, y, self.hud.menu);
+        // A spectator can pan and operate the radar and spectator strip.
+        // Never route a click through the old production, diplomacy or order UI.
+        if self.watching() {
+            if action == "down" && !self.hud.radar_at(x, y) {
+                self.press_origin = self.strip.hit(x, y).map(Capture::Strip);
+                return;
+            }
+            if matches!(action, "rightdown" | "right") && zone != PressOrigin::Field {
+                self.press_origin = None;
+                return;
+            }
+        }
         let block_field = self.hud.menu || self.hud.paused;
         self.input.hover = (x, y);
         if zone == PressOrigin::Hud && matches!(action, "down" | "up" | "rightdown" | "right")
@@ -483,7 +498,12 @@ impl Game {
                         }
                         press.map(Capture::Hud)
                     }
-                    PressOrigin::Bar => Some(Capture::Bar((x, y))),
+                    PressOrigin::Bar => Some(
+                        self.strip
+                            .hit(x, y)
+                            .map(Capture::Strip)
+                            .unwrap_or(Capture::Bar((x, y))),
+                    ),
                 };
             }
             "up" => match self.press_origin.take() {
@@ -496,6 +516,8 @@ impl Game {
                 Some(Capture::Field) if !block_field => self.field_up(x, y, shift, ctrl),
                 Some(Capture::Hud(press)) if !press.on_press() && zone == PressOrigin::Hud
                     && self.hud.still_over_control(&press, x, y) => self.hud_pointer(x, y),
+                Some(Capture::Strip(pressed)) if !block_field
+                    && self.strip.hit(x, y) == Some(pressed) => self.strip_action(pressed, shift),
                 Some(Capture::Bar((sx, sy))) if zone == PressOrigin::Bar && !block_field
                     && self.bar.as_ref().is_some_and(|bar| bar.hit(sx, sy) == bar.hit(x, y)) => {
                     self.bar_pointer(x, y, ctrl);
@@ -608,7 +630,7 @@ impl Game {
                 false
             };
             if load_ready {
-                self.queue_menu_load();
+                self.queue_menu_load(None);
                 if self.is_loading() { self.frame_loading(c); }
                 return None;
             }
@@ -709,16 +731,6 @@ impl Game {
         self.clock.presentation_period(frame).filter(|_| self.running())
     }
 
-    pub(crate) fn free_running(&self) -> bool {
-        self.clock.free_running() && self.running()
-    }
-
-    // A new order needs a simulation step before the surface can show its
-    // new endpoint. It does not move the normal presentation deadline.
-    pub(crate) fn order_needs_step(&self) -> bool {
-        self.pending_order_tick == Some(self.tick()) && self.free_running()
-    }
-
     pub(crate) fn order_needs_paint(&self) -> bool {
         self.pending_order_tick.is_some() && self.step_budget() == 0 && self.running()
     }
@@ -731,7 +743,7 @@ impl Game {
 
     /// Wake at the earlier of a simulation deadline and a render deadline.
     /// Dispatch backlogs in bounded slices so platform input can interleave.
-    pub(crate) fn pump_clock(&mut self, now: Instant, paint: Instant, shown_tick: u32) -> Option<Instant> {
+    pub(crate) fn pump_clock(&mut self, now: Instant) -> Option<Instant> {
         if !self.running() {
             self.suspend_clock(now);
             return None;
@@ -741,16 +753,7 @@ impl Game {
             // Leave any remaining time on the clock until the next paint.
             return None;
         }
-        // A late wake after a long present must still advance the game.
-        // If the current scene is already newer than the last presentation,
-        // give it to the surface before starting another free-running turn.
-        let free = self.clock.free_running();
-        if free && now >= paint && self.tick() != shown_tick && !self.order_needs_step() {
-            return None;
-        }
-        // In uncapped play a complete turn includes a scene update. Timed
-        // gears may still dispatch multiple steps to pay down their credit.
-        let (steps, next) = self.clock.poll(now, turn_budget(free, batch));
+        let (steps, next) = self.clock.poll(now, batch);
         if steps > 0 {
             self.run_steps(steps);
         }
@@ -956,6 +959,8 @@ impl Game {
         value["audio"] = serde_json::json!({"effects":sound.effects,"voice":sound.voice,"music":sound.music,"shuffle":sound.shuffle,"repeat":sound.repeat,"current":self.audio.current(),"tracks":self.audio.tracks().len()});
         value["surfaces"] = serde_json::json!(surfaces);
         value["mounts"] = serde_json::json!(mounts);
+        value["playerFundsMultiplier"] = self.cfg.setup.player_multiplier.into();
+        value["playerName"] = self.lib.local_player_name().into();
         value["shots"] = serde_json::json!(shots);
         value["impacts"] = serde_json::json!(impacts);
         value["altitude"] = serde_json::json!(altitude);
@@ -986,6 +991,9 @@ impl Game {
         }
         if self.results.is_some() {
             return "score";
+        }
+        if self.watching() {
+            return "spectating";
         }
         if self.is_loading() {
             return "loading";
@@ -1025,7 +1033,7 @@ impl Game {
         };
         self.apply_menu_action();
         if start {
-            self.queue_menu_load();
+            self.queue_menu_load(None);
         }
     }
 
@@ -1046,17 +1054,17 @@ impl Game {
         };
         self.apply_menu_action();
         if start {
-            self.queue_menu_load();
+            self.queue_menu_load(None);
         }
     }
 
     /// Menu start: build loading screen at 0%/3%; real work runs in [`Self::frame`].
-    fn queue_menu_load(&mut self) {
+    fn queue_menu_load(&mut self, retry_seed: Option<u32>) {
         if self.menu.as_mut().is_some_and(|menu|menu.begin_briefing(&self.lib,&self.cfg)){
             self.audio.stop_music();
             return;
         }
-        self.commit_skirmish_countries();
+        self.commit_skirmish_countries(retry_seed);
         let screen = {
             let Some(menu) = self.menu.as_ref() else {
                 if let Err(err) = self.begin_battle() {
@@ -1074,7 +1082,7 @@ impl Game {
 
     /// `--direct` (and fallback) sync path using the same stage helpers.
     fn begin_battle(&mut self) -> Result<(), String> {
-        self.commit_skirmish_countries();
+        self.commit_skirmish_countries(None);
         match startup::prepare_sync(&mut self.lib, &mut self.cfg) {
             Ok(parts) => {
                 self.deliver_parts(parts);
@@ -1088,7 +1096,7 @@ impl Game {
     }
 
     /// Fill random countries once before loading / direct start; keep lobby picks.
-    fn commit_skirmish_countries(&mut self) {
+    fn commit_skirmish_countries(&mut self, retry_seed: Option<u32>) {
         if self.cfg.campaign {
             self.lobby_faction.get_or_insert(self.cfg.faction);
             return;
@@ -1103,9 +1111,10 @@ impl Game {
         self.lobby_countries = Some(saved);
         self.lobby_faction = Some(self.cfg.faction);
         self.lobby_seed = Some(self.cfg.setup.seed);
-        // Interactive local skirmish: one recordable seed per start; rematch re-draws.
+        // Save the lobby value before installing a one-game retry seed. Future
+        // starts can draw afresh, and an explicit --seed always takes priority.
         self.cfg
-            .ensure_recordable_skirmish_seed(fresh_skirmish_seed());
+            .ensure_recordable_skirmish_seed(retry_seed.unwrap_or_else(fresh_skirmish_seed));
         let resolved = self.cfg.setup.resolve_random_countries(
             self.cfg.match_seed(),
             country_count_for_profile(&self.cfg.profile),
@@ -1179,10 +1188,11 @@ impl Game {
             self.audio.battle(&self.lib, hud.rules_ini(), self.cfg.faction,state);
         }
         self.mouse_scroll = pointer::Scroll::new(self.lib.profile_settings().as_ref(), hud.rules_ini());
-        self.hud = hud;
+        self.hud.replace_session(hud);
         self.hud.set_panel_lines(self.show_action_lines);
         self.art = Some(art);
         self.bar = Some(bar);
+        self.strip = strip::Strip::default();
         self.cam_lim = lim;
         self.cam = cam;
         self.message = None;
@@ -1287,7 +1297,7 @@ impl Game {
         self.nav=Default::default();
         self.input = Input::default();
         self.motion = Motion::default();
-        self.hud = Hud::default();
+        self.hud.replace_session(Hud::default());
         self.bar = None;
         self.cam = (0_i32, 0_i32);
         self.cam_lim = ((0_i32, 0_i32), (0_i32, 0_i32));
@@ -1410,7 +1420,7 @@ impl Game {
 
     fn adjust_speed(&mut self, delta: i32) {
         let cur = self.clock.speed() as i32;
-        let next = (cur + delta).clamp(0, MAX_SPEED as i32) as u32;
+        let next = (cur + delta).clamp(MIN_SPEED as i32, MAX_SPEED as i32) as u32;
         self.clock.set_local_speed(next);
         self.cfg.speed = next;
     }
@@ -1733,6 +1743,16 @@ impl Game {
             _ => false,
         };
         self.target_lines.on_dispatch(&request, tick);
+        let advance = matches!(request, Request::AttackMove { .. });
+        let mark_target = advance
+            || matches!(
+                request,
+                Request::Move { .. }
+                    | Request::Attack { .. }
+                    | Request::ForceAttack { .. }
+                    | Request::AttackGround { .. }
+                    | Request::AttackTerrain { .. }
+            );
         let clear_trail_ids = match &request {
             Request::Stop { ids }
             | Request::GroupTarget { ids, .. }
@@ -1766,7 +1786,12 @@ impl Game {
         match resp {
             BattleResponse::State { .. } => {
                 if !stepping {
-                    self.audio.accepted(sound, &session.drain_feedback());
+                    let feedback = session.drain_feedback();
+                    if mark_target {
+                        self.target_lines
+                            .acknowledge(self.hud.ui_now(), &feedback, advance);
+                    }
+                    self.audio.accepted(sound, &feedback);
                 }
                 if let Some(land) = &self.land {
                     for cue in session.drain_sale_cues() {
@@ -1794,6 +1819,18 @@ impl Game {
                     for event in session.drain_deck_events() {
                         self.audio.deck(event, &resp, land, self.cam);
                     }
+                    if let Some((id, at)) = session.take_base_hit()
+                        && !session.local_is_observer()
+                        && let Some(BattleResponse::State { units, .. }) = &self.state
+                        && let Some(unit) = crate::input::unit_by_sorted_id(units, id)
+                        && unit.side == 0
+                        && unit.kind == 2
+                    {
+                        let (w, h) = session.structure_size(id).unwrap_or((1, 1));
+                        let cell = (unit.x + w / 2, unit.y + h / 2);
+                        // Damage cues own the voice line and radar sound.
+                        self.hud.base_under_attack(cell, at);
+                    }
                     for cue in session.drain_bridge_repairs() {
                         let announce = self.hud.bridge_repair_alert(cue);
                         self.audio.bridge_repaired(cue.hut, announce, land, self.cam);
@@ -1819,6 +1856,11 @@ impl Game {
                 }
                 sync_selection_after_state(&mut self.input, &resp, session);
                 sync_support_mode_after_state(&mut self.input, &resp);
+                if session.watching_skirmish() {
+                    self.strip.note_battle(&resp);
+                } else if session.skirmish_can_watch() {
+                    self.audio.eva("eva_youhavelost");
+                }
                 self.motion.note_doorway_births(session.drain_doorway_births());
                 self.motion.update_with_session(&resp, session);
                 // Fast-forward may replace state several times before draw — retain beams now.
@@ -1855,6 +1897,9 @@ impl Game {
                         }
                         self.audio.sync_wrecks(session, land, self.cam);
                         art.sync_fragments(|id| session.fragment_sample(id));
+                        if let BattleResponse::State { tick, .. } = &resp {
+                            art.advance_scrap(land, session, *tick);
+                        }
                         art.sync_impact_clocks(|id| session.impact_age(id));
                         self.audio.sync_impact_sounds(|id| session.impact_age(id), land, self.cam);
                     }
@@ -1931,7 +1976,9 @@ impl Game {
             let stopped=clamp_cam(self.cam_lim,(self.cam.0+dx,self.cam.1+dy))==self.cam;
             return Icon::Scroll(dir,stopped);
         }
-        if field_endpoint((x, y)) != (x, y) { return Icon::Arrow; }
+        if self.watching() || field_endpoint((x, y)) != (x, y) {
+            return Icon::Arrow;
+        }
         // Keep only the button-down artwork. Painting still picks the current
         // body for hover feedback and publishes it for release.
         if let Some(icon) = self.input.held_icon() {
@@ -2153,6 +2200,7 @@ impl Game {
                     units,
                     session,
                     tick: *tick,
+                    now: self.hud.ui_now(),
                     match_over: winner.is_some(),
                     show_action_lines: self.show_action_lines,
                 },
@@ -2184,6 +2232,7 @@ impl Game {
                 _=>(-1,-1),
             };
             bar.draw_commands(c, pressed, self.plan.active);
+            self.draw_strip(c, observer);
         }
         self.hud.set_radar_signal(
             self.session.as_ref().and_then(BattleSession::local_radar_online),
@@ -2211,6 +2260,9 @@ impl Game {
             SidebarReadout::for_seat(observer, self.show_clock, elapsed),
             self.session.as_ref().zip(self.art.as_ref()),
         );
+        if self.watching() {
+            self.draw_spectator_roster(c);
+        }
         if !self.hud.menu
             && let Some(rising) = self.session.as_mut().and_then(BattleSession::take_credit_tick)
             && !observer
@@ -2226,7 +2278,21 @@ impl Game {
             );
         }
         self.hud.draw_notices(c);
-        if let Some(result) = self.session.as_ref().and_then(BattleSession::skirmish_announcement) {
+        if !observer
+            && !self.closing_skirmish()
+            && self.message.is_none()
+            && let Some(session) = self.session.as_mut()
+        {
+            let alert = self.land.as_ref().is_some_and(|land| {
+                self.hud.draw_base_alert(c, land, self.cam, &self.bindings)
+            });
+            self.hud.draw_crate_rewards(c, session.drain_crate_rewards(), alert);
+        }
+        if let Some(result) = self
+            .session
+            .as_ref()
+            .and_then(BattleSession::skirmish_outcome)
+        {
             self.hud.draw_skirmish_outcome(c, result, BATTLE_W, BAR_Y0);
         }
         self.views.ready = Some(view);
@@ -2589,10 +2655,6 @@ fn opening_unit(state: &BattleResponse) -> Option<&UnitDto> {
     units.iter().find(|u| u.side == 0 && u.hp > 0 && !u.sortie)
 }
 
-fn turn_budget(free: bool, available: u32) -> u32 {
-    if free { available.min(1) } else { available }
-}
-
 // Keep normal surface deadlines for all speeds. If a late frame would
 // miss the entire line, present its last visible step before advancing.
 fn steps_before_feedback(age: u32) -> u32 {
@@ -2658,18 +2720,15 @@ mod tests {
     }
 
     #[test]
-    fn uncapped_turns_return_to_the_scene_before_the_next_step() {
+    fn fastest_speed_waits_for_the_next_tick() {
         let mut clock = LocalPace::default();
-        assert!(!clock.free_running());
-        clock.set_local_speed(crate::config::MAX_SPEED);
-        assert!(clock.free_running());
+        clock.set_local_speed(MAX_SPEED);
         let now = Instant::now();
-        for _ in 0..100 {
-            let (count, next) = clock.poll(now, turn_budget(true, MAX_STEP_BATCH));
-            assert_eq!((count, next), (1, now));
-        }
-        assert_eq!(turn_budget(true, 0), 0);
-        assert_eq!(turn_budget(false, MAX_STEP_BATCH), MAX_STEP_BATCH);
+        let (count, next) = clock.poll(now, MAX_STEP_BATCH);
+        assert_eq!(count, 0);
+        assert!(next > now);
+        assert_eq!(clock.poll(now, MAX_STEP_BATCH), (0, next));
+        assert_eq!(clock.poll(next, MAX_STEP_BATCH).0, 1);
     }
 
     #[test]
@@ -2725,32 +2784,23 @@ mod tests {
 
     #[test]
     fn pending_order_gets_a_frame_even_during_catch_up() {
-        for free in [false, true] {
-            let mut age = 0;
-            loop {
-                let batch = turn_budget(free, steps_before_feedback(age));
-                if batch == 0 {
-                    break;
-                }
-                age += batch;
-                if age == 1 {
-                    assert!(steps_before_feedback(age) > 0);
-                }
-                assert!(age < target_lines::SHOW_TICKS);
-            }
-            assert_eq!(age, target_lines::SHOW_TICKS - 1);
-            assert_eq!(steps_before_feedback(age - 2), 2);
+        let mut age = 0;
+        while steps_before_feedback(age) != 0 {
+            age += steps_before_feedback(age);
+            assert!(age < target_lines::SHOW_TICKS);
         }
+        assert_eq!(age, target_lines::SHOW_TICKS - 1);
+        assert_eq!(steps_before_feedback(age - 2), 2);
     }
 
     #[test]
     fn feedback_frame_leaves_the_simulation_debt_intact() {
         use std::time::Duration;
         let mut clock = LocalPace::default();
-        clock.set_local_speed(8);
+        clock.set_local_speed(MAX_SPEED);
         let start = Instant::now();
         assert_eq!(clock.poll(start, MAX_STEP_BATCH).0, 0);
-        let overdue = start + Duration::from_millis(260);
+        let overdue = start + Duration::from_millis(1300);
         let mut steps = 0;
         loop {
             let batch = steps_before_feedback(steps);
@@ -2763,7 +2813,7 @@ mod tests {
             steps += n;
         }
         assert_eq!(steps, target_lines::SHOW_TICKS - 1);
-        let after_paint = overdue + Duration::from_millis(10);
+        let after_paint = overdue + Duration::from_millis(50);
         loop {
             let (n, next) = clock.poll(after_paint, MAX_STEP_BATCH);
             steps += n;
@@ -2873,13 +2923,13 @@ mod tests {
     }
 
     #[test]
-    fn local_speed_max_is_nine() {
-        assert_eq!(MAX_SPEED, 9);
+    fn local_speed_clamps_both_ends() {
         let mut clock = LocalPace::default();
+        assert_eq!(clock.speed(), 4);
+        clock.set_local_speed(0);
+        assert_eq!(clock.speed(), 1);
         clock.set_local_speed(9);
-        assert_eq!(clock.speed(), 9);
-        clock.set_local_speed(MAX_SPEED + 1);
-        assert_eq!(clock.speed(), 9);
+        assert_eq!(clock.speed(), 6);
     }
 
     #[test]
@@ -3516,6 +3566,14 @@ mod tests {
         cfg.setup.seed = lobby_seed;
         assert_eq!(cfg.setup.seed, None);
         assert_eq!(cfg.setup.rows[1].country, crate::config::RANDOM_COUNTRY);
+
+        // Retry replays the same random picks, without pinning later starts.
+        cfg.ensure_recordable_skirmish_seed(first_seed);
+        assert_eq!(
+            cfg.setup.resolve_random_countries(cfg.match_seed(), count),
+            first
+        );
+        cfg.setup.seed = lobby_seed;
 
         // Rematch on the same map gets a new recordable seed.
         cfg.ensure_recordable_skirmish_seed(fresh_skirmish_seed());

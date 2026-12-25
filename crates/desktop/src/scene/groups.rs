@@ -24,6 +24,37 @@ pub(super) fn selected_slots(ids: &[u32], groups: &[Vec<u32>; 10]) -> Vec<Option
 #[derive(Default)]
 pub(super) struct Badges([Option<([u8; 4], Image)>; 10]);
 
+struct Label {
+    kind: u8,
+    group: Option<u8>,
+    x: i32,
+    y: i32,
+}
+
+/// Keep nearby group numbers from blotting out the squad.
+/// Depth order puts neighbours close together. A short history bounds the
+/// work even for a map-wide selection and avoids screen-grid flicker on pan.
+#[derive(Default)]
+pub(super) struct LabelSpacing {
+    recent: [Option<Label>; 16],
+    next: usize,
+}
+
+impl LabelSpacing {
+    pub(super) fn claim(&mut self, kind: u8, group: Option<u8>, x: i32, y: i32) -> bool {
+        if self.recent.iter().flatten().any(|label| {
+            (kind, group) == (label.kind, label.group)
+                && x.abs_diff(label.x) < 42
+                && y.abs_diff(label.y) < 24
+        }) {
+            return false;
+        }
+        self.recent[self.next] = Some(Label { kind, group, x, y });
+        self.next = (self.next + 1) % self.recent.len();
+        true
+    }
+}
+
 impl Badges {
     pub(super) fn image(&mut self, slot: u8, color: [u8; 4]) -> Option<&Image> {
         const NUMBERS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -47,6 +78,21 @@ impl Badges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clustered_badges_keep_distinct_groups_and_track_the_pan() {
+        for (x, y) in [(0, 0), (765, 429), (-10, 378)] {
+            let mut labels = LabelSpacing::default();
+            assert!(labels.claim(0, Some(3), x, y));
+            assert!(!labels.claim(0, Some(3), x + 12, y - 4));
+            assert!(labels.claim(0, Some(2), x + 12, y - 4));
+            assert!(labels.claim(1, Some(3), x + 12, y - 4));
+            assert!(labels.claim(0, None, x + 12, y - 4));
+            assert!(!labels.claim(0, None, x + 28, y + 6));
+            assert!(labels.claim(0, Some(3), x + 48, y));
+            assert!(labels.claim(0, Some(3), x, y + 30));
+        }
+    }
 
     #[test]
     fn unsorted_groups_ignore_stale_ids_and_reassignment_is_immediate() {

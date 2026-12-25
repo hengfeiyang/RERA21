@@ -50,6 +50,14 @@ struct Clip {
     frames: Vec<OnceCell<Option<Cel>>>,
 }
 
+/// Stable per-event variation without consuming the scenario random stream.
+fn visual_word(id: u32, tick: u32, slot: u32) -> u32 {
+    let mut value = id.wrapping_mul(2654435761) ^ tick.rotate_left(13) ^ slot;
+    value ^= value >> 16;
+    value = value.wrapping_mul(2246822519);
+    value ^ (value >> 13)
+}
+
 fn fixed_alpha(value: Option<&str>) -> u8 {
     let translucency = value
         .and_then(|v| v.trim().trim_end_matches('%').parse::<u16>().ok())

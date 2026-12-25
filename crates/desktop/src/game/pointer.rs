@@ -10,6 +10,7 @@ pub(super) enum Capture {
     Waypoint(usize),
     Hud(crate::hud::PressedControl),
     Bar(Point),
+    Strip(super::strip::Action),
     Right(RightDrag),
 }
 

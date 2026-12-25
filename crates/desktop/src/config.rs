@@ -10,17 +10,10 @@ use std::process;
 const DEFAULT_PROFILE: &str = "yuri";
 const DEFAULT_MAP_YURI: &str = "XMP29U2.map";
 const DEFAULT_MAP_RA2: &str = "MP29U2.map";
-pub(crate) const DEFAULT_SPEED: u32 = 6;
+pub(crate) const DEFAULT_SPEED: u32 = 4;
 const DEFAULT_FACTION: u8 = 0;
-pub(crate) const MAX_SPEED: u32 = 9;
-pub(crate) const SPEED_SIX_HZ: u32 = 80;
-
-pub(crate) fn speed_label(level: u32) -> String {
-    match level {
-        MAX_SPEED => "不限速".to_owned(),
-        _ => level.to_string(),
-    }
-}
+pub(crate) const MIN_SPEED: u32 = 1;
+pub(crate) const MAX_SPEED: u32 = 6;
 const MAX_FACTION: u8 = 2;
 
 /// Default skirmish map for a rules pack (RA2 stock vs Yuri expansion).
@@ -50,10 +43,19 @@ pub struct Seat {
     pub team: u8,
 }
 
+pub(crate) const MAX_PLAYER_MULTIPLIER: u8 = 5;
+
+fn default_player_multiplier() -> u8 {
+    1
+}
+
 /// Skirmish setup shared by the menu and battle start.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Setup {
     pub credits: u32,
+    /// Applied once to the local player's starting cash, before escort refunds.
+    #[serde(default = "default_player_multiplier")]
+    pub player_multiplier: u8,
     pub unit_count: u32,
     /// Keep player choices when the shell is recreated after a match.
     pub(crate) skirmish_sliders_initialized: bool,
@@ -90,6 +92,7 @@ impl Default for Setup {
         };
         Self {
             credits: 10_000,
+            player_multiplier: default_player_multiplier(),
             unit_count: 10,
             skirmish_sliders_initialized: false,
             // Superweapons are opt-in for a new skirmish.
@@ -102,6 +105,12 @@ impl Default for Setup {
 }
 
 impl Setup {
+    pub(crate) fn player_credits(&self) -> u32 {
+        self.credits.saturating_mul(u32::from(
+            self.player_multiplier.clamp(1, MAX_PLAYER_MULTIPLIER),
+        ))
+    }
+
     /// Map setup row → raw owner side: 0→0, 1→1, 2..=7→4..=9.
     pub fn side_for_row(row: usize) -> u8 {
         match row {
@@ -676,8 +685,10 @@ fn parse_map(value: &str) -> Result<String, String> {
 
 fn parse_speed(value: &str) -> Result<u32, String> {
     let speed = parse_u32(value, "--speed")?;
-    if speed > MAX_SPEED {
-        return Err(format!("--speed must be 0..{MAX_SPEED}, got {speed}"));
+    if !(MIN_SPEED..=MAX_SPEED).contains(&speed) {
+        return Err(format!(
+            "--speed must be {MIN_SPEED}..{MAX_SPEED}, got {speed}"
+        ));
     }
     Ok(speed)
 }
@@ -717,7 +728,7 @@ Options:
   --map NAME            Map file (default: {yuri_map} for yuri, {ra2_map} for ra2)
   --campaign            Treat map as a campaign mission
   --direct              Skip the menu and start immediately
-  --speed N             Playback gear 0..{MAX_SPEED} (default {DEFAULT_SPEED} at {SPEED_SIX_HZ} Hz, {MAX_SPEED} unlimited)
+  --speed N             Playback gear {MIN_SPEED}..{MAX_SPEED} (default {DEFAULT_SPEED}). Gears run at 12, 15, 20, 30, 45 or 60 steps/s.
   --faction N           Player side 0..1 (ra2) or 0..2 (yuri). Defaults to the campaign side or {DEFAULT_FACTION}
   --frames N            Exit after N presented frames
   --offscreen           Draw without a window (requires --frames). One step per frame by default.
@@ -795,7 +806,7 @@ mod tests {
         assert!(!cfg.direct);
         assert!(!cfg.offscreen);
         assert_eq!(cfg.faction, 0);
-        assert_eq!(cfg.speed, 6);
+        assert_eq!(cfg.speed, 4);
         assert_eq!(cfg.frames, None);
         assert_eq!(cfg.snapshot, None);
         assert_eq!(cfg.script, None);
@@ -926,7 +937,7 @@ mod tests {
         assert_eq!(yuri.setup.rows[1].cpu, 2);
         assert_eq!(yuri.setup.rows[1].country, 10);
         assert_eq!(yuri.setup.credits, 10_000);
-        assert_eq!(yuri.speed, 6);
+        assert_eq!(yuri.speed, DEFAULT_SPEED);
     }
 
     #[test]
@@ -998,8 +1009,8 @@ mod tests {
         assert!(parse_from(args(&["--frames", "-1"]), None).is_err());
         assert!(parse_from(args(&["--mystery"]), None).is_err());
         assert!(parse_from(args(&["orphan"]), None).is_err());
-        assert!(parse_from(args(&["--speed", "0", "--assets", &root_s]), None).is_ok());
-        assert!(parse_from(args(&["--speed", "9", "--assets", &root_s]), None).is_ok());
+        assert!(parse_from(args(&["--speed", "0", "--assets", &root_s]), None).is_err());
+        assert!(parse_from(args(&["--speed", "9", "--assets", &root_s]), None).is_err());
         assert!(parse_from(args(&["--faction", "0", "--assets", &root_s]), None).is_ok());
         // Default profile is yuri: faction 2 (Yuri) remains legal.
         assert!(parse_from(args(&["--faction", "2", "--assets", &root_s]), None).is_ok());
@@ -1019,13 +1030,20 @@ mod tests {
     }
 
     #[test]
-    fn speed_nine_is_accepted_local_extreme() {
-        let root = temp_dir("speed-nine");
-        let root_s = root.to_str().unwrap().to_string();
-        let cfg = parse_from(args(&["--assets", &root_s, "--speed=9"]), None).unwrap();
-        assert_eq!(cfg.speed, 9);
-        let maxed = parse_from(args(&["--assets", &root_s, "--speed", "9"]), None).unwrap();
-        assert_eq!(maxed.speed, 9);
+    fn only_six_playable_speeds_are_accepted() {
+        let root = temp_dir("speed-range");
+        for level in 0..=9 {
+            let value = level.to_string();
+            let single = format!("--speed={value}");
+            for options in [args(&[&single]), args(&["--speed", &value])] {
+                let parsed = parse_from(options, Some(root.clone().into_os_string()));
+                if (1..=6).contains(&level) {
+                    assert_eq!(parsed.unwrap().speed, level);
+                } else {
+                    assert!(parsed.unwrap_err().contains("--speed"));
+                }
+            }
+        }
     }
 
     #[test]

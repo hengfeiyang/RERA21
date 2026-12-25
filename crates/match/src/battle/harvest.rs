@@ -1473,6 +1473,22 @@ impl Harvest {
             return false;
         }
 
+        // No local stock. After a full stall, a skirmish opponent can send an
+        // empty truck to the next field, just as a player can order GatherAt.
+        // Keep the ordinary search radius (including zero) for every mission
+        // visit, partial load, player order and campaign worker.
+        let radius = rules.general.mineral.long_scan;
+        if step.side != SIDE_PLAYER
+            && b.skirmish_configured()
+            && radius > 0
+            && self.miner_stuck(step.id, step.tick)
+            && self
+                .select_patch(b, step, radius.saturating_mul(2))
+                .is_some()
+        {
+            return true;
+        }
+
         // Releasing the reservation still leaves the empty truck on the
         // unloading cell when there is no ore left to seek. Yield only to a
         // loaded peer returning to this dock, without interrupting orders.
@@ -5121,6 +5137,60 @@ mod tests {
         // The last truck has no waiting peer and should stay put.
         let last = b.units().iter().find(|u| u.id == 3).unwrap();
         assert_eq!((last.x, last.y), docking_tile(2, 2, 4, 3));
+    }
+
+    #[test]
+    fn only_stalled_skirmish_cpu_can_direct_an_empty_worker_to_a_distant_patch() {
+        let mut rules = profile_rules("12");
+        rules.general.mineral.long_scan = 4;
+        let meta = HashMap::from([meta_entry(1, "HARV")]);
+        for (side, configured, elapsed, expected) in [
+            (SIDE_PLAYER, true, STUCK_TICKS, false),
+            (SIDE_ENEMY, false, STUCK_TICKS, false),
+            (SIDE_ENEMY, true, STUCK_TICKS - 1, false),
+            (SIDE_ENEMY, true, STUCK_TICKS, true),
+        ] {
+            let mut b = open_battle(vec![
+                Unit {
+                    id: 1,
+                    side,
+                    x: 2,
+                    y: 3,
+                    hp: 100,
+                    kind: KIND_TANK,
+                },
+                Unit {
+                    id: 2,
+                    side: SIDE_ENEMY,
+                    x: 0,
+                    y: 0,
+                    hp: 800,
+                    kind: KIND_BASE,
+                },
+                Unit {
+                    id: 3,
+                    side: SIDE_PLAYER,
+                    x: 11,
+                    y: 11,
+                    hp: 800,
+                    kind: KIND_BASE,
+                },
+            ]);
+            if configured {
+                assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 0), (SIDE_ENEMY, 0)]));
+            }
+            let mut h = Harvest::new(&[[8, 3, 50]]);
+            h.miners
+                .insert(1, Miner::new(2, 3, 0, side, rules.miner_profile("HARV")));
+            let step = MinerStep {
+                id: 1,
+                side,
+                pos: (2, 3),
+                tick: elapsed,
+            };
+            h.decide_idle(&mut b, &rules, &meta, step);
+            assert_eq!(h.miners[&1].target_ore, expected.then_some((8, 3)));
+        }
     }
 
     #[test]

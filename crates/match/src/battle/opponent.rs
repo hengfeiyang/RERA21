@@ -382,6 +382,21 @@ impl Opponent {
             return;
         }
         if b.skirmish_configured() {
+            let interval = match self.level {
+                3 => 30,
+                2 => 45,
+                _ => 75,
+            };
+            if self.ai_clock % interval == u32::from(self.side) % interval {
+                // Reassess only dispatched squads that finished an order
+                // or lost contact with a mobile target.
+                if let Some(enemy) = self.threat.enemy() {
+                    for id in self.triggers.deployed_attackers() {
+                        let sight = meta.get(&id).and_then(|m| m.sight).unwrap_or_default();
+                        b.ai_resume_assault(self.side, id, enemy, sight);
+                    }
+                }
+            }
             // Real battle clock only — do not advance a local counter past the gate.
             if b.tick_count() % SKIRMISH_PLAN_MOD == 0 {
                 self.plan(b, rules, meta, share);
@@ -3423,6 +3438,85 @@ mod tests {
     }
 
     #[test]
+    fn an_isolated_assault_waits_for_a_legal_flight_at_the_normal_factory() {
+        use rera21_sim::map::terrain::{Grid, LandKind};
+
+        let mut input = training_sections();
+        input.get_mut("InfantryTypes").unwrap().push(("1".into(), "FLIGHT".into()));
+        let mut flyer = input["E1"].clone();
+        flyer.iter_mut().find(|p| p.0 == "Cost").unwrap().1 = "450".into();
+        flyer.extend([
+            ("MovementZone".into(), "Fly".into()),
+            ("JumpJet".into(), "yes".into()),
+            ("ForbiddenHouses".into(), "French".into()),
+        ]);
+        input.insert("FLIGHT".into(), flyer);
+        let condition = "00".repeat(32);
+        input.insert("AITriggerTypes".into(), vec![(
+            "patrol".into(),
+            format!("Patrol,Alpha,<all>,1,-1,<none>,{condition},70,1,100,1,0,1,0,<none>,1,1,1"),
+        )]);
+        input.insert("Alpha".into(), vec![("TaskForce".into(), "Crew".into()), ("Max".into(), "1".into())]);
+        input.insert("Crew".into(), vec![("0".into(), "5,E1".into())]);
+        let rules = Rules::new(&input);
+        for (island, country, name, size) in [
+            (false, "British", "E1", 5),
+            (true, "French", "E1", 5),
+            (true, "British", "FLIGHT", 2),
+        ] {
+            let (mut b, mut meta, mut next) = skirmish_with_yards("GACNST", 1000);
+            assert!(b.set_skirmish_teams(&[(0, 0), (1, 0)]));
+            let mut grid = Grid::default();
+            grid.resize(32, 32);
+            if island {
+                for x in 0..32 {
+                    grid.cells_mut()[32 * 16 + x].land = LandKind::Water;
+                }
+            }
+            assert!(b.bind_terrain(grid));
+            seed_allied_army_base(&mut b, &rules, &mut meta, &mut next);
+            let mut ai = Opponent::new(0);
+            ai.set_country(country);
+            ai.refresh(&b, &rules, &meta);
+            select_rival(&mut ai, &b);
+            let mut share = StrategyShare::default();
+            Opponent::prepare_strategy_share(&mut share, &b);
+            ai.recruit(&mut b, &rules, &meta, &share);
+            assert_eq!(ai.triggers.active_desired(), Some(size), "{island} {country}");
+            assert!(!ai.try_queue_squad(&mut b, &rules, &meta, 0));
+            ai.apply_credit_delta(1000);
+            assert!(ai.try_queue_squad(&mut b, &rules, &meta, 0));
+            assert_eq!(ai.job.as_ref().unwrap().type_id, name);
+            assert_eq!(ai.credits, 1000 - rules.get(name).unwrap().cost);
+        }
+    }
+
+    #[test]
+    fn reserve_power_before_defenses_and_recover_an_existing_deficit() {
+        let mut input = training_sections();
+        input.insert("AITriggerTypes".into(), Vec::new());
+        input.get_mut("General").unwrap().push(("PrerequisitePower".into(), "GAPOWR".into()));
+        let rules = Rules::new(&input);
+        let (mut b, mut meta, mut next) = skirmish_with_yards("GACNST", 1000);
+        seed_allied_army_base(&mut b, &rules, &mut meta, &mut next);
+        let mut ai = Opponent::new(3_000);
+        ai.refresh(&b, &rules, &meta);
+        let spare = ai.power_out - ai.power_drain;
+        assert!(spare > 0);
+        assert!(!ai.try_supply_power(&b, &rules, -spare));
+        ai.expanding.push("GAPOWR".into());
+        assert!(ai.try_supply_power(&b, &rules, -spare - 1));
+        assert!(ai.job.is_none());
+        ai.expanding.clear();
+        assert!(ai.try_supply_power(&b, &rules, -spare - 1));
+        assert_eq!(ai.job.as_ref().unwrap().type_id, "GAPOWR");
+        ai.refund_job();
+        ai.power_drain = ai.power_out + 60;
+        assert!(ai.expand_technology(&b, &rules));
+        assert_eq!(ai.job.as_ref().unwrap().type_id, "GAPOWR");
+    }
+
+    #[test]
     fn radar_progression_obeys_country_restrictions_and_does_not_duplicate_buildup() {
         let mut input = training_sections();
         input.insert("AITriggerTypes".into(), Vec::new());
@@ -3444,10 +3538,10 @@ mod tests {
             ai.set_country(country);
             ai.refresh(&b,&rules,&meta);
             ai.expanding.push(expected.into());
-            assert!(ai.expand_technology(&rules));
+            assert!(ai.expand_technology(&b, &rules));
             assert!(ai.job.is_none());
             ai.expanding.clear();
-            assert!(ai.expand_technology(&rules));
+            assert!(ai.expand_technology(&b, &rules));
             assert_eq!(ai.job.as_ref().unwrap().type_id, expected);
         }
     }

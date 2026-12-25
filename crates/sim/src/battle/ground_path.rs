@@ -293,6 +293,30 @@ impl Battle {
         }
     }
 
+    /// True only if neither infantry nor tracked vehicles can cross between
+    /// these two ground cells. Ignore occupiers and destructible walls. A
+    /// missing grid or an impassable sample is inconclusive, not an island.
+    pub fn separated_by_terrain(&mut self, a: (i32, i32), b: (i32, i32)) -> bool {
+        let Some(grid) = self.ground_path.terrain.as_ref() else {
+            return false;
+        };
+        for speed in [SpeedClass::Foot, SpeedClass::Track] {
+            let ids = self.ground_path.islands.islands(
+                grid,
+                IslandKey {
+                    speed,
+                    infantry: speed == SpeedClass::Foot,
+                    crush_walls: true,
+                },
+            );
+            let island = |(x, y)| TerrainGrid::island_at(ids, grid.width(), x, y, false);
+            if !matches!((island(a), island(b)), (Some(i), Some(j)) if i != j) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Deck flag produced by the last successful [`Self::ground_step`].
     #[inline]
     pub fn last_path_on_bridge(&self) -> bool {
@@ -1836,6 +1860,28 @@ mod tests {
 
     fn cell(w: i32, x: i32, y: i32) -> usize {
         (y as usize) * (w as usize) + (x as usize)
+    }
+
+    #[test]
+    fn ground_connection_requires_two_known_shores_and_tracks_bridge_changes() {
+        use crate::map::terrain::{BridgeDeck, Grid, LandKind};
+
+        let mut b = Battle::new(5, 3, vec![], open_map(5, 3));
+        let (a, z) = ((0, 1), (4, 1));
+        assert!(!b.separated_by_terrain(a, z));
+        let mut grid = Grid::default();
+        grid.resize(5, 3);
+        for y in 0..3 {
+            grid.cells_mut()[cell(5, 2, y)].land = LandKind::Water;
+        }
+        assert!(b.bind_terrain(grid));
+        assert!(b.separated_by_terrain(a, z));
+        assert!(!b.separated_by_terrain(a, (2, 1)));
+        assert!(!b.separated_by_terrain((-1, 0), z));
+        assert!(b.set_terrain_bridge(2, 1, BridgeDeck::Low, 0, Some(LandKind::Road)));
+        assert!(!b.separated_by_terrain(a, z));
+        assert!(b.destroy_terrain_bridge(2, 1));
+        assert!(b.separated_by_terrain(z, a));
     }
 
     #[test]

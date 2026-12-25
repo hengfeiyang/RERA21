@@ -313,8 +313,9 @@ impl Battle {
         let Some(index) = self.occ[cell - 1].checked_sub(1) else {
             return false;
         };
-        let u = &self.units[index as usize];
-        u.kind == crate::battle::KIND_BASE && self.is_factory_apron_cell(u.id, x, y)
+        self.units.get(index as usize).is_some_and(|u| {
+            u.kind == crate::battle::KIND_BASE && self.is_factory_apron_cell(u.id, x, y)
+        })
     }
 
     // Ordinary skirmish drives include both trips to resources and returns

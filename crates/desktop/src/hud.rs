@@ -1,5 +1,6 @@
 //! Native right-side battlefield HUD: sidebar chrome, production, radar, menu.
 
+mod alert;
 mod cameo;
 pub(crate) use cameo::new_construction_options;
 mod counter;
@@ -7,6 +8,7 @@ mod clocks;
 mod indicators;
 mod notices;
 mod panel;
+mod rewards;
 pub(crate) use panel::{PanelCommand, PanelPage};
 mod radar;
 mod transmission;
@@ -16,6 +18,7 @@ pub(crate) use saved::SavedSidebar;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use rera21_match::battle::SkirmishOutcome;
 
 use cameo::{
     build_cameo_title, cameo_clock_frame, cameo_queue_overlay, cameo_status_word,
@@ -77,7 +80,7 @@ const CAMEO_FALLBACK_W: i32 = 60;
 const CAMEO_FALLBACK_H: i32 = 48;
 const CREDITS_TEXT_LEFT: i32 = 15;
 const CLOCK_TEXT_RIGHT: i32 = 10;
-use crate::config::MAX_SPEED as SLIDER_MAX_SPEED;
+use crate::config::{MAX_SPEED, MIN_SPEED};
 const CUE_TAB: u32 = 114;
 const CUE_ICON_FLASH: u32 = 115;
 /// Canvas ping half-size in radar pixels (rule colors only; not a substitute art asset).
@@ -152,6 +155,39 @@ pub(crate) enum BattleAlert {
     StructureAbandoned = 15,
 }
 
+/// Language of the mounted interface strings. New controls have no CSF ids.
+#[derive(Clone, Copy)]
+pub(crate) enum UiLanguage {
+    English,
+    Simplified,
+    Traditional,
+}
+
+impl UiLanguage {
+    pub(crate) fn outcome_title(self, outcome: SkirmishOutcome) -> &'static str {
+        match outcome {
+            SkirmishOutcome::Victory => self.text("勝利", "胜利", "Victory"),
+            SkirmishOutcome::Defeat => self.text("戰敗", "战败", "Defeat"),
+            SkirmishOutcome::Eliminated => self.text("已被淘汰", "已被淘汰", "Eliminated"),
+            SkirmishOutcome::Stalemate => self.text("僵局", "僵局", "Stalemate"),
+            SkirmishOutcome::Observer => self.text("對局結束", "对局结束", "Game over"),
+        }
+    }
+
+    pub(crate) fn text(
+        self,
+        traditional: &'static str,
+        simplified: &'static str,
+        english: &'static str,
+    ) -> &'static str {
+        match self {
+            Self::English => english,
+            Self::Simplified => simplified,
+            Self::Traditional => traditional,
+        }
+    }
+}
+
 /// Right-side HUD with pause / menu overlays and production controls.
 #[derive(Default)]
 pub struct Hud {
@@ -202,6 +238,8 @@ pub struct Hud {
     grid_caption: Option<(Power, String)>,
     /// Mission cue 55 radar alerts (dedupe / expiry / visibility).
     radar_events: RadarEventState,
+    base_alert: Option<alert::BaseAlert>,
+    crate_notices: rewards::Notices,
     /// Support list keys cached only when the live list identity changes.
     support_keys: Vec<String>,
     target_prompt: bool,
@@ -393,6 +431,22 @@ impl Hud {
     pub(crate) fn seat_ink(&self, side: u8) -> Option<[u8; 4]> {
         let index = self.seat_colors.get(usize::from(side)).copied().flatten()?;
         self.seat_palette.0.get(usize::from(index)).copied()
+    }
+
+    pub(crate) fn language(&self) -> UiLanguage {
+        let speed = self.panel_text("gui:gamespeed", "");
+        let ready = self.panel_text("txt_ready", "");
+        if speed.contains('戏') || ready.contains('绪') {
+            UiLanguage::Simplified
+        } else if speed.contains('遊') || speed.contains("速度") || ready.contains('緒') {
+            UiLanguage::Traditional
+        } else {
+            UiLanguage::English
+        }
+    }
+
+    pub(crate) fn tooltips_enabled(&self) -> bool {
+        self.panel.tooltips
     }
 
     /// Bind minimap ownership colors by raw side for skirmish.
@@ -789,7 +843,7 @@ impl Hud {
         if let Some((x, y, w, h, Some(ink))) = tip_geom {
             c.outline(x, y, w, h, ink);
         }
-        self.draw_build_badges(c);
+        self.draw_build_badges(c, owners.map(|(session, _)| session));
         if let Some((hx, hy, hw, hh, _)) = tip_geom {
             if self.panel.tooltips {
                 self.update_hover_tip(c, input.hover, hx, hy, hw, hh);
@@ -812,8 +866,8 @@ impl Hud {
                 let label = format!("PLACE {id}");
                 c.text(&label, 16, 8, 12, COLOR_GOLD);
             }
-            Mode::AttackMove => c.text("ATTACK MOVE", BATTLE_W / 2 - 60, 8, 14, COLOR_GOLD),
-            Mode::Normal | Mode::Support(_) | Mode::ChronoTarget { .. } => {}
+            // Attack-move has an illuminated command and a cancel hint below.
+            Mode::Normal | Mode::AttackMove | Mode::Support(_) | Mode::ChronoTarget { .. } => {}
         }
         radar_change
     }
@@ -824,6 +878,10 @@ impl Hud {
         } else {
             self.page_offset = self.page_offset.saturating_add(CAMEO_COLUMNS);
         }
+    }
+
+    pub(crate) fn radar_at(&self, x: i32, y: i32) -> bool {
+        self.hit_at(x, y).is_some_and(|h| matches!(h.kind, HitKind::Radar))
     }
 
     pub(crate) fn begin_control(&mut self, x: i32, y: i32) -> Option<PressedControl> {
@@ -958,9 +1016,6 @@ impl Hud {
 }
 
 impl Hud {
-    pub(crate) fn last_alert(&self)->Option<(i32,i32)> {
-        self.radar_events.active().last().map(|a|(a.x,a.y))
-    }
 
     /// Keyboard tab commands also pick up a completed structure, even on the
     /// current tab or when the ready button is scrolled out of view.
@@ -1215,6 +1270,13 @@ impl Hud {
         self.ui_clock = Some(time);
     }
 
+    /// A rematch or load can replace the HUD between input and paint. Keep
+    /// the host's time source for that first paint, but no old battle state.
+    pub(crate) fn replace_session(&mut self, mut next: Self) {
+        next.ui_clock = self.ui_clock;
+        *self = next;
+    }
+
     pub(crate) fn ui_now(&self) -> Instant {
         self.ui_clock.unwrap_or_else(Instant::now)
     }
@@ -1395,6 +1457,8 @@ impl Hud {
         self.tactical_timers = clocks::Panel::default();
         self.radar_cover = RadarCover::default();
         self.radar_events.clear();
+        self.base_alert = None;
+        self.crate_notices = Default::default();
         self.radar_sources = RadarSources::default();
         self.power_meter = PowerMeter::default();
         self.grid_caption = None;
@@ -1460,7 +1524,7 @@ impl Hud {
     }
 
     pub(crate) fn draw_skirmish_outcome(
-        &self, c: &mut Canvas, result: u8, width: i32, height: i32,
+        &self, c: &mut Canvas, outcome: SkirmishOutcome, width: i32, height: i32,
     ) {
         use crate::menu::font;
         for (row, (side, message)) in self.defeat_notices.iter().enumerate() {
@@ -1478,17 +1542,19 @@ impl Hud {
             font::label(c, message, 2, y, w, 15, false, color);
         }
         // The first pair belongs to missions. Multiplayer uses frames 2 and 3.
-        if let Some(image) = self.sheet("grfxtxt.shp")
-            .and_then(|sheet| sheet.frames.get(2 + usize::from(result)))
+        let frame = match outcome {
+            SkirmishOutcome::Victory => Some(2),
+            SkirmishOutcome::Defeat => Some(3),
+            _ => None,
+        };
+        if let Some(image) = frame.and_then(|i| self.sheet("grfxtxt.shp")?.frames.get(i))
         {
             c.blit(image, (width - image.w as i32) / 2, (height - image.h as i32) / 2);
             return;
         }
-        let caption = if result == 0 {
-            self.panel_text("txt_victorious", "Victory")
-        } else {
-            self.panel_text("txt_lost", "Game Over")
-        };
+        let caption = self.language().outcome_title(outcome);
+        let w = font::line_width(caption, 32) + 48;
+        c.rect((width - w) / 2, height / 2 - 29, w, 58, [8, 17, 28, 220]);
         crate::menu::font::label(c, caption, 0, height / 2 - 16, width, 32, true, [255, 255, 255, 255]);
     }
 
@@ -1500,20 +1566,39 @@ impl Hud {
         self.assets.as_ref().map_or(("READY", "HOLD"), |a| (&a.ready_label, &a.hold_label))
     }
 
-    fn draw_build_badges(&self, c: &mut Canvas) {
+    fn draw_build_badges(
+        &self,
+        c: &mut Canvas,
+        session: Option<&rera21_match::battle::BattleSession>,
+    ) {
         let (ready_word, hold_word) = self.cameo_status_labels();
         let font = self.assets.as_ref().and_then(|a| a.game_font.as_ref());
         for hit in &self.hits {
-            let (ready, paused, count) = match hit.kind {
-                HitKind::Build { ready, paused, quantity, is_head, .. } =>
-                    (ready, paused, show_cameo_quantity(quantity, is_head).then_some(quantity)),
-                HitKind::Support { ready, paused, .. } => (ready, paused, None),
+            let (ready, paused, count, veteran) = match hit.kind {
+                HitKind::Build {
+                    ready,
+                    paused,
+                    quantity,
+                    is_head,
+                    ..
+                } => (
+                    ready,
+                    paused,
+                    show_cameo_quantity(quantity, is_head).then_some(quantity),
+                    session.is_some_and(|s| s.veteran_production(&hit.type_id))
+                        && !self.assets.as_ref().is_some_and(|a| {
+                            a.cameos[1]
+                                .get(hit.type_id.trim())
+                                .is_some_and(Option::is_some)
+                        }),
+                ),
+                HitKind::Support { ready, paused, .. } => (ready, paused, None, false),
                 _ => continue,
             };
             let status = if ready { Some(ready_word) } else { paused.then_some(hold_word) };
-            if status.is_some() || count.is_some() {
+            if veteran || status.is_some() || count.is_some() {
                 let slot = CameoSlot { x: hit.x, y: hit.y, w: hit.w, h: hit.h, side: self.side };
-                slot.badges(c, status, count, font);
+                slot.badges(c, status, count, font, veteran);
             }
         }
     }
@@ -1925,6 +2010,28 @@ impl Hud {
         }
     }
 
+    /// Reuse the mounted sidebar portrait and localized name, including for
+    /// starting units the player can't currently produce.
+    pub(crate) fn selection_art<'a>(
+        &'a mut self, lib: &Library, type_id: &'a str,
+    ) -> (&'a str, Option<&'a Image>) {
+        let Some(a) = self.assets.as_mut() else { return (type_id, None) };
+        if !a.cameo_meta.contains_key(type_id) {
+            let meta = cameo::resolve_cameo_rules_meta(&a.rules_ini, &a.csf, type_id);
+            a.cameo_meta.insert(type_id.to_owned(), meta);
+        }
+        let name = a.cameo_meta.get(type_id).map(|m| m.name.as_str())
+            .filter(|s| !s.is_empty()).unwrap_or(type_id);
+        if !a.cameos[0].contains_key(type_id) {
+            let decoded = resolve_cameo_shp_name(&a.art_ini, &a.rules_ini, type_id)
+                .or_else(|| guess_cameo_shp(type_id))
+                .and_then(|file| load_shp_art(lib, &file, a.cameo_pal.as_ref()))
+                .and_then(|sheet| sheet.frames.into_iter().next());
+            a.cameos[0].insert(type_id.to_owned(), decoded);
+        }
+        (name, a.cameos[0].get(type_id).and_then(Option::as_ref))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn blit_cameo_or_label(
         &mut self, c: &mut Canvas, lib: &Library, type_id: &str, alternate: bool,
@@ -1971,6 +2078,8 @@ impl Hud {
         // Rewind clears alerts and restores lower cue-seq consumption.
         if self.radar_events.note_tick(tick) {
             self.transmission = transmission::Queue::default();
+            self.base_alert = None;
+            self.crate_notices = Default::default();
             self.last_cue_seq = 0;
             self.radar_cover = RadarCover::default();
             self.power_meter = PowerMeter::default();
@@ -2119,8 +2228,17 @@ impl CameoSlot {
         }
     }
 
-    fn badges(&self, c: &mut Canvas, status: Option<&str>, count: Option<usize>, font: Option<&counter::GameFont>) {
+    fn badges(
+        &self,
+        c: &mut Canvas,
+        status: Option<&str>,
+        count: Option<usize>,
+        font: Option<&counter::GameFont>,
+        veteran: bool,
+    ) {
         let line = font.map_or(CAMEO_BADGE_LINE, |f| f.height() + 1);
+        let star = veteran.then(crate::pips::star_image);
+        let mut star_y = 2;
         let count_x = count.map(|n| {
             let mut digits = [0; usize::MAX.ilog10() as usize + 1];
             let label = queue_digits(n, &mut digits);
@@ -2137,7 +2255,15 @@ impl CameoSlot {
             let (ox, oy) = status_label_offset(self.w, self.h, metrics.0, line, count_x);
             if count_x.is_none_or(|x| oy > 1 || ox + metrics.0 + 4 <= x) {
                 self.badge(c, label, metrics, (ox, oy), line);
+                // The count is on the right. Only a top-row status plate
+                // can overlap the star in the upper left corner.
+                if oy == 1 && star.is_some_and(|s| ox < s.w as i32 + 4) {
+                    star_y += line + 2;
+                }
             }
+        }
+        if let Some(star) = star {
+            c.blit(star, self.x + 2, self.y + star_y);
         }
     }
 
@@ -3156,9 +3282,9 @@ mod tests {
             let _ = click(&mut hud, &mut speed, x, y);
         }
         assert_eq!(hud.panel.page, PanelPage::Controls);
-        assert_eq!(speed, 0);
+        assert_eq!(speed, MIN_SPEED);
         let _ = click(&mut hud, &mut speed, 649, 350);
-        assert_eq!(speed, SLIDER_MAX_SPEED);
+        assert_eq!(speed, MAX_SPEED);
         for (x, y) in [(1195, 914), (1195, 336)] {
             let _ = click(&mut hud, &mut speed, x, y);
         }
@@ -5359,6 +5485,25 @@ mod tests {
     }
 
     #[test]
+    fn production_star_keeps_the_counter_and_hold_plate_clear() {
+        let cell = CameoSlot {
+            x: 10,
+            y: 10,
+            w: 60,
+            h: 48,
+            side: 0,
+        };
+        for (status, offset) in [(None, 0), (Some("HOLD"), CAMEO_BADGE_LINE + 2)] {
+            let mut expected = Canvas::new();
+            let mut actual = Canvas::new();
+            cell.badges(&mut expected, status, Some(12), None, false);
+            expected.blit(crate::pips::star_image(), cell.x + 2, cell.y + 2 + offset);
+            cell.badges(&mut actual, status, Some(12), None, true);
+            assert!(actual.pixels == expected.pixels, "{status:?}");
+        }
+    }
+
+    #[test]
     fn production_plate_uses_full_line_for_status_and_counter() {
         let mut canvas = Canvas::new();
         let white = [255; 4];
@@ -5372,7 +5517,7 @@ mod tests {
             assert_eq!(sample_rgba(&canvas, 10 + dx, 10), color);
         }
         let cell = CameoSlot { y: 60, ..cell };
-        cell.badges(&mut canvas, Some("HOLD"), Some(12), None);
+        cell.badges(&mut canvas, Some("HOLD"), Some(12), None, false);
         for y in 60..79 {
             assert_eq!(sample_rgba(&canvas, 10, y), shaded);
         }

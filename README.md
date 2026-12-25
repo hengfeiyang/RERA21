@@ -92,7 +92,25 @@ The client remembers the verified local source for offline play. It never saves 
 
 Add `--direct` to start a skirmish without the lobby. You can also set `RERA21_ASSETS` instead of passing `--assets`. Keep the rest of your game installation available for maps, art and audio. See the [game profiles](crates/profiles/src/classic.rs) and [asset loader](crates/desktop/src/library.rs).
 
-During a battle, move the pointer to an edge or corner to scroll. On macOS the game captures the pointer inside the game area. Hold Command to release it temporarily, or press Command+G to toggle capture. Opening the pause menu or switching apps also releases it.
+### Skirmish setup
+
+- Click your name in the first row to edit it. Press `Enter` or click elsewhere to save, or press `Esc` to cancel. Each game profile remembers your name separately.
+- Standard maps start with 10,000 credits and allow up to 20,000. Explicit map limits take precedence. The 1×–5× multiplier applies only to your starting cash and defaults to 1×. Superweapons start disabled.
+- The six speed settings advance the simulation by 12, 15, 20, 30, 45 or 60 steps per second. Level 6 runs construction, movement and combat twice as fast as the default level 4. Launch with `--speed 1` through `--speed 6` to select a level.
+- New saves use version 6 and retain the campaign camera path. The client can read headers from upstream versions 2 and 3 and fork versions 4 and 5. Loading replays the orders and checks the resulting state. Movement and AI changes can make an older replay diverge. If the check fails, the current match stays open and the save file stays on disk. Use the build that wrote the file to finish that match. Speeds above level 6 resume at 6.
+
+### Skirmish controls
+
+- Select your MCV on the map, then click **Deploy** on the bottom bar or press `D`. The bar also shows actions for deployable infantry and loaded transports.
+- Drag to select a mixed force. Click a unit portrait to keep just that type, or hold `Shift` and click to remove it from the selection. Press `Ctrl` plus a number to save a group and the number alone to recall it.
+- Click **Attack move** or press the default `Shift+A`, then click the ground to engage enemies along the way. Right-click to cancel targeting.
+- Trainable combat units have three ranks. Rookies have no stars, veterans have one and elites have three. Combat experience and promotion crates advance these ranks. A single high-value kill can earn both promotions. Press `Y` by default to cycle through elites, veterans and rookies in the selection, skipping empty ranks.
+- Infiltrate an enemy barracks or war factory to see a gold star on the roofs and build icons of your matching factories. Infantry or land vehicles marked with a star in the sidebar start as veterans. Units already in the field keep their current rank.
+- With the default rules, tanks and buildings start smoking at half health. The smoke thickens at a quarter health. Some buildings also catch fire. Repair them above half health to put out the flames and let the smoke clear. Flying debris flashes on impact or splashes into water.
+- Select a unit and click a supply crate to collect it. Up to four rewards appear at the top of the screen. Each stays visible for 3.6 seconds at any game speed.
+- Press `Space` after a base attack to jump to the latest alert.
+- In a solo skirmish, choose **Spectate** if rival computer players are still fighting after your elimination. Click a player to find their base or surviving units, press `Space` to see the latest firefight, or press `Esc` to pause on the standings. The final results mark the winning side.
+- On the results screen, **Retry** repeats the same opening. **Rematch** keeps the map and setup while drawing a fresh seed. If you launched with `--seed`, **Rematch** reuses that seed and **Retry** is hidden.
 
 ## Can I build a commercial RTS with RERA21?
 

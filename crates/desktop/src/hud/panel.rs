@@ -213,6 +213,7 @@ impl Graphics {
 struct Seat {
     side: u8,
     country: u8,
+    cpu_name: Option<String>,
 }
 pub(super) struct Panel {
     pub(super) page: PanelPage,
@@ -341,7 +342,7 @@ impl Panel {
         let coord = (x - SLIDER_X - 2 - grip / 2).clamp(0, span);
         let value = |limit: i32| ((coord * limit + span / 2) / span) as u32;
         match self.pressed {
-            Some(Button::Speed) => *speed = value(SLIDER_MAX_SPEED as i32),
+            Some(Button::Speed) => *speed = MIN_SPEED + value((MAX_SPEED - MIN_SPEED) as i32),
             Some(Button::Scroll) => self.scroll = value(6),
             _ => {}
         }
@@ -460,11 +461,16 @@ impl Hud {
                     .join("\n");
             } else {
                 panel.map_label = menu::battlefield_label(lib, cfg, &assets.csf, title);
+                let multiple_cpu = cfg.setup.rows.iter().skip(1).filter(|s| s.cpu > 0).count() > 1;
                 for (row, seat) in cfg.setup.rows.iter().enumerate() {
                     if row == 0 || seat.cpu > 0 {
                         panel.seats.push(Seat {
                             side: Setup::side_for_row(row),
                             country: seat.country,
+                            cpu_name: (row != 0).then(|| {
+                                let name = menu::CPU_LABELS[usize::from(seat.cpu.min(3))];
+                                if multiple_cpu { format!("{row} {name}") } else { name.to_owned() }
+                            }),
                         });
                     }
                 }
@@ -482,12 +488,29 @@ impl Hud {
     }
     pub(crate) fn skirmish_player_name(&self, side: u8) -> &str {
         if side != 0 {
-            self.panel_text("gui:aiplayers", "Computer")
+            self.panel
+                .seats
+                .iter()
+                .find(|seat| seat.side == side)
+                .and_then(|seat| seat.cpu_name.as_deref())
+                .unwrap_or_else(|| self.panel_text("gui:aiplayers", "Computer"))
         } else if self.panel.local_name.is_empty() {
             self.panel_text("gui:player", "Player")
         } else {
             &self.panel.local_name
         }
+    }
+    pub(crate) fn skirmish_map_label(&self) -> &str {
+        self.panel.map_label.trim()
+    }
+
+    pub(crate) fn skirmish_flag(&self, lib: &Library, side: u8) -> Option<Image> {
+        let seat = self.panel.seats.iter().find(|s| s.side == side)?;
+        let index = usize::from(seat.country);
+        if let Some(gfx) = self.panel.art.as_ref() {
+            return gfx.flags.get(index)?.clone();
+        }
+        menu::load_pcx(lib, menu::FLAG_FILES.get(index)?)
     }
     pub(super) fn briefing_tip(&self) -> &str {
         if self.panel.campaign {
@@ -738,9 +761,23 @@ impl Hud {
                 font::label(c, &self.panel.map_label, 343, 608, 410, 16, false, INK);
             }
             PanelPage::Controls => {
-                for (y, k, title, v, limit) in [
-                    (341, "gui:gamespeed", "Game Speed", speed, SLIDER_MAX_SPEED),
-                    (391, "gui:scrollrate", "Scroll Rate", self.panel.scroll, 6),
+                for (y, k, title, v, min, max) in [
+                    (
+                        341,
+                        "gui:gamespeed",
+                        "Game Speed",
+                        speed,
+                        MIN_SPEED,
+                        MAX_SPEED,
+                    ),
+                    (
+                        391,
+                        "gui:scrollrate",
+                        "Scroll Rate",
+                        self.panel.scroll,
+                        0,
+                        6,
+                    ),
                 ] {
                     let caption = self.panel_text(k, title);
                     let width = font::line_width(caption, 16).clamp(0, 118);
@@ -748,9 +785,9 @@ impl Hud {
                     c.outline(SLIDER_X, y, TRACK_W, 26, TRACK);
                     if let Some(grip) = gfx.grip.as_ref() {
                         let span = (TRACK_W - 4 - grip.w as i32).max(1);
-                        let x = SLIDER_X
-                            + 2
-                            + (span * v.min(limit) as i32 + (limit / 2) as i32) / limit as i32;
+                        let steps = (max - min) as i32;
+                        let pos = (v.clamp(min, max) - min) as i32;
+                        let x = SLIDER_X + 2 + (span * pos + steps / 2) / steps;
                         c.blit(grip, x, y + (26 - grip.h as i32) / 2);
                     }
                     let (key, label) = [
@@ -762,8 +799,8 @@ impl Hud {
                         ("gui:faster", "Faster"),
                         ("gui:fastest", "Fastest"),
                     ][v.min(6) as usize];
-                    let text = if limit == SLIDER_MAX_SPEED && v >= 6 {
-                        crate::config::speed_label(v)
+                    let text = if k == "gui:gamespeed" {
+                        format!("{}  {}", v, self.panel_text(key, label))
                     } else {
                         self.panel_text(key, label).to_owned()
                     };
@@ -837,9 +874,9 @@ mod tests {
     }
 
     #[test]
-    fn extended_host_speed_survives_control_panel_navigation() {
+    fn speed_slider_has_six_positions_independent_of_scroll_speed() {
         let mut h = Hud::default();
-        let mut speed = 9;
+        let mut speed = 4;
         h.show_panel(PanelPage::Options);
         assert_eq!(
             h.panel.hint((1182, 238)),
@@ -848,12 +885,19 @@ mod tests {
         h.panel_pointer("down", 1182, 238, &mut speed);
         h.panel_pointer("up", 1182, 238, &mut speed);
         h.panel_pointer("move", 650, 350, &mut speed);
-        assert_eq!(speed, 9);
-        for step in 0..=9 {
-            let x = 462 + step * 20;
+        assert_eq!(speed, 4);
+        for step in 0..=5 {
+            let x = 462 + step * 36;
             h.panel_pointer("down", x, 350, &mut speed);
             h.panel_pointer("up", x, 350, &mut speed);
-            assert_eq!(speed, step as u32);
+            assert_eq!(speed, step as u32 + 1);
+        }
+        for step in 0..=6 {
+            let x = 462 + step * 30;
+            h.panel_pointer("down", x, 400, &mut speed);
+            h.panel_pointer("up", x, 400, &mut speed);
+            assert_eq!(h.panel.scroll, step as u32);
+            assert_eq!(speed, MAX_SPEED);
         }
     }
 
@@ -909,7 +953,7 @@ mod tests {
         h.show_panel(PanelPage::Controls);
         h.panel_pointer("down", 470, 353, &mut speed);
         h.panel_pointer("move", 900, 610, &mut speed);
-        assert_eq!(speed, SLIDER_MAX_SPEED);
+        assert_eq!(speed, MAX_SPEED);
         assert_eq!(
             h.panel_pointer("up", 1180, 915, &mut speed),
             PanelCommand::None

@@ -320,7 +320,27 @@ impl Bindings {
                 }
             }
         }
+        // Some packs omit attack-move and rank selection. Respect profile
+        // shortcuts, release bindings and explicit unbinds. Local changes
+        // are applied last by load().
+        for (cmd, chord) in [(AttackMove, SHIFT | 65), (VeterancyNav, 89)] {
+            let defined = ini.is_some_and(|ini| ini.get("Hotkey", &cmd.name()).is_some());
+            let index = usize::from(chord);
+            if !defined
+                && !keys.contains(&Some(cmd))
+                && keys[index + usize::from(RELEASE)].is_none()
+            {
+                keys[index].get_or_insert(cmd);
+            }
+        }
         Self { keys }
+    }
+
+    pub(crate) fn shortcut(&self, cmd: Command) -> Option<Chord> {
+        self.keys
+            .iter()
+            .position(|&key| key == Some(cmd))
+            .map(|k| Chord(k as u16))
     }
 
     pub fn lookup(&self, chord: Chord) -> Option<(Command, bool)> {
@@ -563,6 +583,44 @@ mod tests {
 
     fn bindings(data: &[u8]) -> Bindings {
         Bindings::compile(Some(&Ini::parse(data).unwrap()))
+    }
+
+    #[test]
+    fn attack_move_fills_a_free_chord_without_replacing_an_existing_binding() {
+        let chord = Chord::script("Shift+KeyA").unwrap();
+        let mut keys = bindings(b"[Hotkey]\nToggleAlliance=65\n");
+        assert_eq!(keys.lookup(chord), Some((Command::AttackMove, false)));
+        assert_eq!(
+            keys.lookup(Chord(65)),
+            Some((Command::ToggleAlliance, false))
+        );
+        keys.overlay(&Ini::parse(b"[Hotkey]\nAttackMove=0\n").unwrap());
+        assert_eq!(keys.lookup(chord), None);
+        for ini in [
+            "StopObject=321",
+            "StopObject=2369",
+            "AttackMove=0",
+            "AttackMove=77",
+        ] {
+            let keys = bindings(format!("[Hotkey]\n{ini}\n").as_bytes());
+            assert_ne!(keys.lookup(chord), Some((Command::AttackMove, false)));
+        }
+    }
+
+    #[test]
+    fn rank_selection_defaults_to_y_unless_the_profile_or_player_overrides_it() {
+        let y = Chord::script("KeyY").unwrap();
+        for keys in [Bindings::compile(None), bindings(b"[Hotkey]\nCombatantSelect=80\n")] {
+            assert_eq!(keys.lookup(y), Some((Command::VeterancyNav, false)));
+        }
+        for binding in ["StopObject=89", "StopObject=2137", "VeterancyNav=0", "VeterancyNav=77"] {
+            let data = format!("[Hotkey]\n{binding}\n");
+            let mut local = Bindings::compile(None);
+            local.overlay(&Ini::parse(data.as_bytes()).unwrap());
+            for keys in [local, bindings(data.as_bytes())] {
+                assert_ne!(keys.lookup(y), Some((Command::VeterancyNav, false)));
+            }
+        }
     }
 
     #[test]

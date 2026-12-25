@@ -190,6 +190,17 @@ impl Canvas {
         self.blit_modulated(img,x,y,gain.into(),2048);
     }
 
+    /// Bright elevation lighting can saturate an entire snow tile. Limit
+    /// the lift by the remaining room to white, independently per channel.
+    pub(crate) fn blit_terrain(&mut self, img: &Image, x: i32, y: i32, gain: [u32; 3]) {
+        if gain.iter().any(|&g| g > 4096) {
+            debug_assert!(img.material.is_empty());
+            self.blit_lit::<false, true>(img, x, y, gain.into(), 2048, 255, None);
+        } else {
+            self.blit_gain(img, x, y, gain);
+        }
+    }
+
     /// Animated palette levels truncate before blending onto the water or ground.
     pub(crate) fn blit_animation(&mut self, img: &Image, x: i32, y: i32, gain: u32) {
         self.blit_modulated(img, x, y, [gain; 3].into(), 0);
@@ -218,7 +229,7 @@ impl Canvas {
     }
 
     fn blit_modulated(&mut self, img: &Image, x: i32, y: i32, light: crate::lighting::BodyLight, bias: u32) {
-        self.blit_lit::<false>(img, x, y, light, bias, 255, None);
+        self.blit_lit::<false, false>(img, x, y, light, bias, 255, None);
     }
 
     /// Fade only the body. The cached sprite and ground shadow remain unchanged.
@@ -228,7 +239,7 @@ impl Canvas {
         if opacity == 255 {
             self.blit_gain(img, x, y, light);
         } else {
-            self.blit_lit::<true>(img, x, y, light.into(), 2048, opacity, None);
+            self.blit_lit::<true, false>(img, x, y, light.into(), 2048, opacity, None);
         }
     }
 
@@ -236,14 +247,14 @@ impl Canvas {
         opacity: u8, mask: &mut depth::Occlusion,
     ) {
         if opacity == 255 {
-            self.blit_lit::<false>(img, x, y, light, 2048, 255, Some(mask));
+            self.blit_lit::<false, false>(img, x, y, light, 2048, 255, Some(mask));
         } else {
-            self.blit_lit::<true>(img, x, y, light, 2048, opacity, Some(mask));
+            self.blit_lit::<true, false>(img, x, y, light, 2048, opacity, Some(mask));
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn blit_lit<const FADE: bool>(
+    fn blit_lit<const FADE: bool, const TERRAIN: bool>(
         &mut self, img: &Image, x: i32, y: i32, light: crate::lighting::BodyLight, bias: u32, opacity: u8,
         mut mask: Option<&mut depth::Occlusion>,
     ) {
@@ -254,6 +265,17 @@ impl Canvas {
         };
         let gain = light.sprite;
         let sprite_bias = if light.emissive.is_some() { 0 } else { bias };
+        let lift = gain.map(|g| g.saturating_sub(4096).min(2048));
+        let channel = |v: u8, k: usize| {
+            let v = u32::from(v);
+            let mut value = v * gain[k];
+            if TERRAIN {
+                // Keep at least half the contrast at the top of the ramp.
+                // Dark tones follow the authored gain until the two lines meet.
+                value = value.min(v * 4096 + (255 - v) * lift[k]);
+            }
+            ((value + sprite_bias) >> 12).min(255) as u8
+        };
         let lamps = light.emissive.map_or(gain, |g| [g; 3]);
         if img.w == 0 || img.h == 0 {
             return;
@@ -274,7 +296,6 @@ impl Canvas {
         let src_x0 = dst_x0 - x;
         let src_y0 = dst_y0 - y;
         let copy_w = dst_x1 - dst_x0;
-
         for row in 0..(dst_y1 - dst_y0) {
             let sy = (src_y0 + row) as usize;
             let dy = (dst_y0 + row) as usize;
@@ -320,7 +341,8 @@ impl Canvas {
             }
             // Only the visible row is authoritative: the depth pass may have
             // punched holes into an otherwise opaque sprite.
-            if !FADE && row_fully_opaque(src_row) {
+            // Bright terrain still needs the per-channel highlight limit.
+            if !FADE && !TERRAIN && row_fully_opaque(src_row) {
                 if gain == [4096; 3] {
                     dst_row.copy_from_slice(src_row);
                 } else {
@@ -335,6 +357,7 @@ impl Canvas {
                 continue;
             }
 
+
             for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
                 if s[3] == 0 {
                     continue;
@@ -344,9 +367,9 @@ impl Canvas {
                     continue;
                 }
                 let lit = [
-                    ((u32::from(s[0]) * gain[0] + sprite_bias) >> 12).min(255) as u8,
-                    ((u32::from(s[1]) * gain[1] + sprite_bias) >> 12).min(255) as u8,
-                    ((u32::from(s[2]) * gain[2] + sprite_bias) >> 12).min(255) as u8,
+                    channel(s[0], 0),
+                    channel(s[1], 1),
+                    channel(s[2], 2),
                     alpha(s[3]),
                 ];
                 if lit[3] == 255 {
@@ -869,6 +892,29 @@ mod tests {
         assert_eq!(px(&c, 14, 13), [255, 0, 0, 255]);
         assert_eq!(px(&c, 11, 11), [0, 0, 0, 0]);
         assert_eq!(px(&c, 12, 12), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn raised_terrain_keeps_highlight_detail_and_leaves_other_layers_alone() {
+        let mut c = Canvas::new();
+        let mut ramp = Image::new(256, 1, vec![]);
+        for (i, pixel) in ramp.pixels.chunks_exact_mut(4).enumerate() {
+            pixel.copy_from_slice(&[i as u8, i as u8, i as u8, 255]);
+        }
+        ramp.index_coverage();
+        let gain = [5120, 4096, 2048];
+        c.blit_terrain(&ramp, 0, 0, gain);
+        c.blit_gain(&ramp, 0, 1, gain);
+        assert_eq!(px(&c, 80, 0), [100, 80, 40, 255]);
+        assert_eq!(px(&c, 224, 1), [255, 224, 112, 255]);
+        assert_eq!(px(&c, 224, 0), [232, 224, 112, 255]);
+        assert_eq!(px(&c, 244, 0), [247, 244, 122, 255]);
+        for x in 1..256 {
+            let rgba = px(&c, x, 0);
+            assert!(rgba[0] >= px(&c, x - 1, 0)[0]);
+            assert!(rgba[0] >= rgba[1]);
+            assert_eq!(rgba[1..], px(&c, x, 1)[1..]);
+        }
     }
 
     #[test]

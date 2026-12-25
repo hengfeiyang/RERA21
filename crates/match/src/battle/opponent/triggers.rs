@@ -417,8 +417,52 @@ impl TriggerEngine {
         self.assigned.retain(|&(id, _)| sent(id));
     }
 
+    pub(super) fn deployed_attackers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.deployed
+            .iter()
+            .filter(|team| !team.defending && team.route.is_none())
+            .flat_map(|team| team.ids.iter().copied())
+    }
+
     pub(super) fn is_authored(&self) -> bool {
         self.authored
+    }
+
+    /// Adapt only a fresh all-ground assault. Keep the trigger slot, team
+    /// limits, original headcount and spending ceiling. Deliveries still
+    /// have to come through the usual production queue.
+    pub(super) fn adapt_island_assault(&mut self, rules: &super::Rules, flyer: &super::Techno) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if active.base_defense || active.produced != 0 || flyer.cost == 0 {
+            return;
+        }
+        let mut budget = 0u64;
+        for member in &active.force {
+            let Some(t) = member.type_id().and_then(|id| rules.get(id)) else {
+                return;
+            };
+            if t.mobility != rera21_sim::battle::MOBILITY_LAND {
+                return;
+            }
+            budget = budget.saturating_add(u64::from(member.count) * u64::from(member.cost));
+        }
+        let count = (budget / u64::from(flyer.cost)).min(u64::from(active.desired)) as u32;
+        if count == 0 {
+            return;
+        }
+        active.desired = count;
+        active.force.clear();
+        active.force.push(
+            ForceMember {
+                class: flyer.kind,
+                count,
+                cost: flyer.cost,
+                ..ForceMember::default()
+            }
+            .with_type(&flyer.id),
+        );
     }
 
     /// Reopen a slot if its recruit dies or changes owners before departure.

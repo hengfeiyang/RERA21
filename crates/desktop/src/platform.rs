@@ -84,6 +84,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
         move_submit_ms: Vec::new(),
         last_frame: Instant::now(),
         next_paint: Instant::now(),
+        display_period: PAINT_PERIOD,
         shown_tick: 0,
         compose_elapsed: Duration::ZERO,
         sim_elapsed: Duration::ZERO,
@@ -201,6 +202,7 @@ struct App {
     move_submit_ms: Vec<f64>,
     last_frame: Instant,
     next_paint: Instant,
+    display_period: Duration,
     shown_tick: u32,
     compose_elapsed: Duration,
     sim_elapsed: Duration,
@@ -410,6 +412,15 @@ impl App {
         }
     }
 
+    fn refresh_display_period(&mut self) {
+        if let Some(window) = &self.window {
+            let rate = window
+                .current_monitor()
+                .and_then(|m| m.refresh_rate_millihertz());
+            self.display_period = display_period(rate);
+        }
+    }
+
     fn apply_script_for_frame(&mut self) {
         let frame = self.presented;
         while self.script_index < self.script.len() {
@@ -509,7 +520,7 @@ impl App {
         let flow = if urgent || wake <= end {
             ControlFlow::Poll
         } else {
-            let playing = advance && self.game.running() && !self.game.free_running();
+            let playing = advance && self.game.running();
             ControlFlow::WaitUntil(timer_wake(end, wake, playing))
         };
         // A wake can straddle the next step. When the surface already has
@@ -520,23 +531,11 @@ impl App {
     }
 
     fn pump(&mut self, now: Instant) -> Option<Instant> {
-        if self.game.free_running() {
-            let before = self.game.tick();
-            let next = self.game.pump_clock(now, self.next_paint, self.shown_tick);
-            let at = Instant::now();
-            if self.measuring() {
-                self.sim_elapsed += at.saturating_duration_since(now);
-            }
-            if self.game.tick() != before {
-                self.prepare_until_paint(at);
-            }
-            return next;
-        }
         let before = self.game.tick();
         let next = pump_due(
             now,
             self.next_paint,
-            |paint| self.game.pump_clock(now, paint, self.shown_tick),
+            || self.game.pump_clock(now),
             Instant::now,
         );
         let at = Instant::now();
@@ -598,7 +597,17 @@ impl App {
             now.duration_since(self.last_frame).as_secs_f64() * 1000.0
         };
         self.last_frame = now;
-        self.next_paint = paint_deadline(self.next_paint, now);
+        // Only independent, timed battle paints can follow the monitor.
+        // Keep the simulation-paired deadline, free run and captures unchanged.
+        let period = if !self.fixed_step
+            && self.game.running()
+            && self.game.presentation_period(PAINT_PERIOD).is_none()
+        {
+            self.display_period
+        } else {
+            PAINT_PERIOD
+        };
+        self.next_paint = paint_deadline(self.next_paint, now, period);
 
         let between_paints = std::mem::take(&mut self.sim_elapsed);
         let between_views = std::mem::take(&mut self.compose_elapsed);
@@ -615,11 +624,6 @@ impl App {
                     .unwrap_or_else(|| window.inner_size());
                 self.resize_surface(actual);
             }
-        }
-        // A command can be admitted after the redraw was requested.
-        // Advance it once here only if dispatch has not already done so.
-        if !self.fixed_step && self.game.order_needs_step() {
-            self.pump(Instant::now());
         }
         let input_done = (self.measuring() && self.offscreen.is_none()).then(Instant::now);
         self.canvas.labels.begin();
@@ -638,11 +642,6 @@ impl App {
 
         let submitting = Instant::now();
         let submit = input_done.map(|_| submitting);
-        if !self.fixed_step && self.game.free_running() {
-            // A late composition must not shorten the next surface interval.
-            // The loop keeps updating the scene while the surface waits.
-            self.next_paint = submitting + PAINT_PERIOD;
-        }
         // A covered battle still completes the frame, including the command
         // feedback barrier. No surface, capture or submission counter is used.
         if !self.visibility.drawable() {
@@ -947,6 +946,7 @@ impl ApplicationHandler for App {
         self.started = Instant::now();
         self.last_frame = Instant::now();
         self.window = Some(window);
+        self.refresh_display_period();
         self.presenter = Some(presenter);
         self.update_visibility();
 
@@ -1015,7 +1015,11 @@ impl ApplicationHandler for App {
             WindowEvent::ScaleFactorChanged { mut inner_size_writer, .. } if self.measuring() => {
                 let _ = inner_size_writer.request_inner_size(self.measure_size);
             }
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.refresh_display_period()
+            }
             WindowEvent::Resized(size) => {
+                self.refresh_display_period();
                 self.resize_surface(size);
                 if self.measuring() {
                     println!("resized frame={} surface={}x{}", self.presented, size.width, size.height);
@@ -1168,25 +1172,42 @@ fn presentation_due(
 fn pump_due(
     now: Instant,
     paint: Instant,
-    mut dispatch: impl FnMut(Instant) -> Option<Instant>,
+    mut dispatch: impl FnMut() -> Option<Instant>,
     mut read_time: impl FnMut() -> Instant,
 ) -> Option<Instant> {
     let yield_at = paint.min(now + INPUT_SLICE);
     loop {
-        let next = dispatch(paint)?;
+        let next = dispatch()?;
         if next > now || read_time() >= yield_at {
             return Some(next);
         }
     }
 }
 
+// Aim for whole refresh intervals within the existing paint budget. On
+// faster displays retain the original timer if rounding would fall below
+// 60 paints/sec (e.g. a 144 Hz monitor would otherwise drop to 48).
+fn display_period(millihertz: Option<u32>) -> Duration {
+    let Some(rate) = millihertz.filter(|&hz| hz >= 24_000) else {
+        return PAINT_PERIOD;
+    };
+    let hz = f64::from(rate) / 1000.0;
+    let intervals = (PAINT_PERIOD.as_secs_f64() * hz).ceil();
+    let period = Duration::from_secs_f64(intervals / hz);
+    if intervals == 1.0 || period <= Duration::from_secs_f64(1.0 / 60.0) {
+        period
+    } else {
+        PAINT_PERIOD
+    }
+}
+
 // Keep timer jitter out of the long-term period. A stalled/early paint starts
 // a new span, without scheduling a burst of catch-up draws.
-fn paint_deadline(previous: Instant, now: Instant) -> Instant {
-    if now < previous || now >= previous + PAINT_PERIOD {
-        now + PAINT_PERIOD
+fn paint_deadline(previous: Instant, now: Instant, period: Duration) -> Instant {
+    if now < previous || now >= previous + period {
+        now + period
     } else {
-        previous + PAINT_PERIOD
+        previous + period
     }
 }
 
@@ -1544,8 +1565,7 @@ mod tests {
             let next = pump_due(
                 start,
                 start + Duration::from_millis(paint_ms),
-                |limit| {
-                    assert_eq!(limit, start + Duration::from_millis(paint_ms));
+                || {
                     batches += 1;
                     Some(start)
                 },
@@ -1567,7 +1587,7 @@ mod tests {
             let next = pump_due(
                 start,
                 start + PAINT_PERIOD,
-                |_| deadlines.next().expect("advanced past the barrier"),
+                || deadlines.next().expect("advanced past the barrier"),
                 || start,
             );
             assert_eq!(next, stop);
@@ -1587,13 +1607,43 @@ mod tests {
     }
 
     #[test]
+    fn independent_paints_respect_the_surface_budget_and_skip_missed_refreshes() {
+        for rate in [None, Some(0), Some(1), Some(75_000), Some(144_000)] {
+            assert_eq!(display_period(rate), PAINT_PERIOD);
+        }
+        for rate in [50_000, 59_940, 60_000, 120_000, 240_000] {
+            let period = display_period(Some(rate));
+            assert!(period >= PAINT_PERIOD);
+            let hz = rate.min(60_000);
+            assert!(
+                period.abs_diff(Duration::from_secs_f64(1000.0 / f64::from(hz)))
+                    < Duration::from_nanos(4)
+            );
+            let now = Instant::now();
+            assert_eq!(
+                paint_deadline(now, now + period * 4, period),
+                now + period * 5
+            );
+        }
+    }
+
+    #[test]
     fn frame_deadlines_do_not_accumulate_small_wake_delays() {
         let start = Instant::now();
         let phase = start + Duration::from_micros(321);
-        assert_eq!(paint_deadline(start, phase), start + PAINT_PERIOD);
+        assert_eq!(
+            paint_deadline(start, phase, PAINT_PERIOD),
+            start + PAINT_PERIOD
+        );
         let late = start + PAINT_PERIOD * 6;
-        assert_eq!(paint_deadline(start, late), late + PAINT_PERIOD);
-        assert_eq!(paint_deadline(late, phase), phase + PAINT_PERIOD);
+        assert_eq!(
+            paint_deadline(start, late, PAINT_PERIOD),
+            late + PAINT_PERIOD
+        );
+        assert_eq!(
+            paint_deadline(late, phase, PAINT_PERIOD),
+            phase + PAINT_PERIOD
+        );
     }
 
     #[test]

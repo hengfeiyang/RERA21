@@ -25,6 +25,14 @@ const ALLOWED_STRUCTURES: &[&str] = &["GACNST", "NACNST", "YACNST", "GAWEAP", "N
 const FALLBACK_CONYARD_IDS: &[&str] = &["GACNST", "NACNST", "YACNST"];
 
 impl super::BattleSession {
+    /// Keep the desktop's deployment command in sync with the simulation
+    /// during landing, stance changes and temporary changes of ownership.
+    pub fn can_toggle_stance(&self, id: u32) -> bool {
+        self.battle
+            .as_ref()
+            .is_some_and(|b| b.can_toggle_stance(id))
+    }
+
     /// A mobile resource gatherer uses its own deployment pair. The
     /// construction yard relocation option must not disable harvesting.
     pub fn miner_morph(&self, id: u32) -> Option<bool> {

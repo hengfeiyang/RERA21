@@ -1,7 +1,7 @@
 //! End-of-skirmish transitions. Leaving from the in-game menu and
 //! acknowledging the final standings both return to the previous setup.
 use super::{BattleResponse, BattleSession, Canvas, Game};
-use crate::menu::results::Results;
+use crate::menu::results::{Action, Choices, Results};
 
 impl Game {
     fn return_from_skirmish(&mut self) {
@@ -28,15 +28,49 @@ impl Game {
         true
     }
 
+    pub(super) fn watching(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(BattleSession::watching_skirmish)
+    }
+
+    pub(super) fn interim_standings(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(BattleSession::skirmish_can_watch)
+    }
+
+    pub(super) fn toggle_spectator_scores(&mut self) {
+        let resume = self.interim_standings();
+        if !self
+            .session
+            .as_mut()
+            .is_some_and(|s| s.set_skirmish_watching(resume))
+        {
+            return;
+        }
+        self.results = None;
+        self.clear_keys();
+        self.leave_canvas();
+        self.input.cancel();
+        self.input.replace_selection([]);
+        self.press_origin = None;
+        self.nav = Default::default();
+        self.message = None;
+        self.pointer_icon = Default::default();
+        self.skip_frame_dt = true;
+        self.sync_match_time();
+    }
+
     fn settled_skirmish(&self) -> bool {
         !self.cfg.campaign
-            && matches!(
+            && (self.interim_standings() || matches!(
                 self.state,
                 Some(BattleResponse::State {
                     winner: Some(_),
                     ..
                 })
-            )
+            ))
     }
 
     pub(super) fn begin_skirmish_announcement(&mut self) {
@@ -76,11 +110,29 @@ impl Game {
             self.pointer_icon = Default::default();
             self.body_hit = None;
             self.key_pan = (0, 0);
-            self.audio.screen("score");
-            self.results = Some(Results::new(&self.lib, &self.cfg, &self.hud, elapsed, &rows));
+            let watch = self.interim_standings();
+            if !watch {
+                self.audio.screen("score");
+            }
+            let outcome = self
+                .session
+                .as_ref()
+                .and_then(BattleSession::skirmish_outcome)
+                .unwrap_or(rera21_match::battle::SkirmishOutcome::Observer);
+            // A pinned seed already gives the exact same opening on rematch.
+            let retry = self.lobby_seed == Some(None) && self.cfg.setup.seed.is_some();
+            self.results = Some(Results::new(
+                &self.lib,
+                &self.cfg,
+                &self.hud,
+                elapsed,
+                &rows,
+                outcome,
+                Choices { retry, watch },
+            ));
         }
         if let Some(results) = &mut self.results {
-            results.draw(c, self.hover.unwrap_or((-1, -1)));
+            results.draw(c, self.hover.unwrap_or((-1, -1)), self.hud.ui_now());
         }
         true
     }
@@ -90,14 +142,25 @@ impl Game {
             self.return_from_skirmish();
             return true;
         }
+        if self.watching() && key.index() == 27 {
+            self.toggle_spectator_scores();
+            return true;
+        }
         self.closing_skirmish()
     }
 
     pub(super) fn results_pointer(&mut self, action: &str, x: i32, y: i32) -> bool {
         if let Some(results) = &mut self.results {
             self.hover = Some((x, y));
-            if results.pointer(action, x, y) {
-                self.return_from_skirmish();
+            match results.pointer(action, x, y) {
+                Some(Action::Continue) => self.return_from_skirmish(),
+                Some(Action::Watch) => self.toggle_spectator_scores(),
+                Some(choice @ (Action::Retry | Action::Rematch)) => {
+                    let seed = (choice == Action::Retry).then(|| self.cfg.match_seed());
+                    self.leave_battle();
+                    self.queue_menu_load(seed);
+                }
+                None => {}
             }
             return true;
         }

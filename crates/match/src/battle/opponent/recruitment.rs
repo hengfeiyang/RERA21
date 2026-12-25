@@ -244,27 +244,103 @@ impl Opponent {
                             plan.prerequisites(t.index, false, |i| self.build_plan.count(i) != 0))
                         && available(t, count, &mut reserved)
                 });
+            if !pick.base_defense
+                && self.triggers.is_authored()
+                && b.skirmish_configured()
+                && let Some(ours) = share.bases.cell(self.side)
+                && let Some(theirs) = enemy.and_then(|s| share.bases.cell(s))
+                && b.separated_by_terrain(ours, theirs)
+            {
+                self.plan_island_assault(rules, meta);
+            }
             self.refresh_recruit_needs();
+        }
+    }
+
+    /// Some difficulties have only ground attack teams. Supply one flight
+    /// at a time on island maps, using fully local production and tech gates.
+    fn plan_island_assault(&mut self, rules: &Rules, meta: &HashMap<u32, UnitMeta>) {
+        use rera21_sim::battle::{MOBILITY_FLY, TARGETS_GROUND};
+        let airborne = self.triggers.deployed_attackers().any(|id| {
+            meta.get(&id)
+                .and_then(|m| m.type_id.as_deref())
+                .and_then(|t| rules.get(t))
+                .is_some_and(|t| t.mobility == MOBILITY_FLY)
+        });
+        if airborne {
+            return;
+        }
+        // Restrict this fallback to self-contained jumpjets and airships.
+        // Pad aircraft need a different launch, reload and return cycle.
+        let flyer = rules
+            .iter()
+            .filter(|t| {
+                t.mobility == MOBILITY_FLY
+                    && t.jumpjet.is_some()
+                    && !t.no_passive
+                    && !t.harvester
+                    && t.wing.is_none()
+                    && !rules.is_pad_aircraft(&t.id)
+                    && rules.build_limit_of(t) == i32::MAX
+                    && rules.faction_owns(self.faction, t)
+                    && self.production_slot(rules, t).is_some()
+                    && t.primary
+                        .iter()
+                        .chain(&t.secondary)
+                        .any(|w| w.damage > 0 && w.targets & TARGETS_GROUND != 0)
+            })
+            .min_by_key(|t| (t.cost, t.index));
+        if let Some(flyer) = flyer {
+            self.triggers.adapt_island_assault(rules, flyer);
         }
     }
 }
 
 impl Opponent {
+    fn can_expand_with(&self, rules: &Rules, id: &str) -> bool {
+        rules.get(id).is_some_and(|t| {
+            t.kind == super::KIND_BUILDING
+                && rules.faction_owns(self.faction, t)
+                && self.can_afford(rules, id)
+        })
+    }
+
+    /// Reserve power for the next building, or repair an existing deficit.
+    /// A temporary grid drain cannot be fixed by building more generators.
+    pub(super) fn try_supply_power(&mut self, b: &Battle, rules: &Rules, power: i32) -> bool {
+        if !rules.has_skirmish_teams
+            || self.power_out.saturating_add(power) >= self.power_drain
+            || b.grid_drained(self.side)
+        {
+            return false;
+        }
+        let generators = rules
+            .general
+            .prereq_list(crate::rules::PrereqCategory::Power);
+        if generators
+            .iter()
+            .any(|id| self.expanding.iter().any(|x| super::eq_id(x, id)))
+        {
+            return true;
+        }
+        let Some(generator) = generators.iter().find(|id| {
+            rules.get(id).is_some_and(|t| t.power > 0) && self.can_expand_with(rules, id)
+        }) else {
+            return false;
+        };
+        self.try_start(rules, generator)
+    }
+
     /// Resolve additional tech from the active rules, including national
     /// alternatives. Do not keep ordering a second copy during buildup.
-    pub(super) fn expand_technology(&mut self, rules: &Rules) -> bool {
-        use crate::rules::PrereqCategory::{Power, Radar, Tech};
+    pub(super) fn expand_technology(&mut self, b: &Battle, rules: &Rules) -> bool {
+        use crate::rules::PrereqCategory::{Radar, Tech};
         if !rules.has_skirmish_teams {
             return false;
         }
-        let allowed = |ai: &Self, id: &str| {
-            rules.get(id).is_some_and(|t| {
-                t.kind == super::KIND_BUILDING
-                    && rules.faction_owns(ai.faction, t)
-                    && rules.available_to_country(t, ai.country.as_deref())
-                    && ai.can_afford(rules, id)
-            })
-        };
+        if self.try_supply_power(b, rules, 0) {
+            return true;
+        }
         for group in [Radar, Tech] {
             let list = rules.general.prereq_list(group);
             if list.iter().any(|id| self.owns(id)) {
@@ -276,26 +352,11 @@ impl Opponent {
             {
                 return true;
             }
-            let Some(id) = list.iter().find(|id| allowed(self, id)) else {
+            let Some(id) = list.iter().find(|id| self.can_expand_with(rules, id)) else {
                 continue;
             };
             let power = rules.get(id).map_or(0, |t| t.power);
-            if self.power_out.saturating_add(power) < self.power_drain {
-                let generators = rules.general.prereq_list(Power);
-                if generators
-                    .iter()
-                    .any(|id| self.expanding.iter().any(|x| super::eq_id(x, id)))
-                {
-                    return true;
-                }
-                if let Some(g) = generators
-                    .iter()
-                    .find(|id| allowed(self, id) && rules.get(id).is_some_and(|t| t.power > 0))
-                {
-                    return self.try_start(rules, g);
-                }
-            }
-            return self.try_start(rules, id);
+            return self.try_supply_power(b, rules, power) || self.try_start(rules, id);
         }
         false
     }

@@ -8,9 +8,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 8] = b"R21SAVE\0";
-// Journal replay depends on both the simulation rules and the saved view.
-// Version 3 retains the active camera path and its simulation clock.
-const VERSION: u32 = 3;
+// Like upstream v3, fork v6 retains the active camera path and its clock.
+// Older journals still have to pass the replay and state checks.
+const VERSION: u32 = 6;
+const PRE_CAMERA_FORK_VERSION: u32 = 5;
+const PRE_DIFFICULTY_FORK_VERSION: u32 = 4;
+const UPSTREAM_VERSION: u32 = 3;
+const PRE_CAMERA_UPSTREAM_VERSION: u32 = 2;
 const PREFIX: u64 = 32;
 const MAX_HEADER: u32 = 32 * 1024;
 // Cap deserialization of corrupt files independently of the map / actor count.
@@ -26,9 +30,32 @@ pub(super) struct Store {
 
 pub(super) struct Source {
     pub header: Header,
+    version: u32,
     file: File,
     length: u64,
     checksum: u32,
+}
+
+fn decode_header(meta: &[u8], version: u32) -> Result<Header, String> {
+    if matches!(version, VERSION | PRE_CAMERA_FORK_VERSION) {
+        return serde_json::from_slice(meta).map_err(|_| BAD.into());
+    }
+    // Upstream records lack the fork's multiplier. A damaged version field
+    // must not turn a current record into an older or upstream one.
+    let mut value: serde_json::Value = serde_json::from_slice(meta).map_err(|_| BAD)?;
+    let fields = value.as_object_mut().ok_or(BAD)?;
+    let has_multiplier = fields
+        .get("setup")
+        .is_some_and(|setup| setup.get("player_multiplier").is_some());
+    if version == PRE_DIFFICULTY_FORK_VERSION {
+        if fields.contains_key("difficulty") || !has_multiplier {
+            return Err(BAD.into());
+        }
+        fields.insert("difficulty".into(), serde_json::json!(crate::config::Difficulty::Normal));
+    } else if has_multiplier {
+        return Err(VERSION_MISMATCH.into());
+    }
+    serde_json::from_value(value).map_err(|_| BAD.into())
 }
 
 impl Store {
@@ -103,7 +130,12 @@ impl Store {
         if &prefix[..8] != MAGIC {
             return Err(BAD.into());
         }
-        if field(8) != VERSION {
+        let version = field(8);
+        if !matches!(
+            version,
+            VERSION | PRE_CAMERA_FORK_VERSION | PRE_DIFFICULTY_FORK_VERSION
+                | UPSTREAM_VERSION | PRE_CAMERA_UPSTREAM_VERSION
+        ) {
             return Err(VERSION_MISMATCH.into());
         }
         let length = u64::from_le_bytes(prefix[16..24].try_into().unwrap());
@@ -120,9 +152,13 @@ impl Store {
         if crc32fast::hash(&meta) != field(24) {
             return Err(BAD.into());
         }
-        let header: Header = serde_json::from_slice(&meta).map_err(|_| BAD)?;
+        let mut header = decode_header(&meta, version)?;
         header.validate(&self.profile)?;
+        header.speed = header
+            .speed
+            .clamp(crate::config::MIN_SPEED, crate::config::MAX_SPEED);
         Ok(Source {
+            version,
             file,
             length,
             checksum: field(28),
@@ -194,7 +230,8 @@ impl Source {
         }
         let body: Body = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
         if !body.view.valid(&self.header.profile)
-            || !body.view.script_camera.valid(self.header.tick)
+            || body.view.script_camera.is_some() != matches!(self.version, VERSION | UPSTREAM_VERSION)
+            || body.view.script_camera.is_some_and(|cam| !cam.valid(self.header.tick))
             || body
                 .view
                 .lines
@@ -314,7 +351,7 @@ mod tests {
             elapsed: 143,
             paused: false,
             camera: (100, 400),
-            script_camera: Default::default(),
+            script_camera: Some(Default::default()),
             bookmarks: [None; 4],
             follow: None,
             groups: Default::default(),
@@ -371,6 +408,78 @@ mod tests {
     }
 
     #[test]
+    fn legacy_speed_is_clamped_only_after_validating_the_original_header() {
+        let dir = Directory::new();
+        let store = dir.store("yuri");
+        let (mut header, body) = fixture();
+        for (saved, restored) in [(0, 1), (1, 1), (4, 4), (6, 6), (7, 6), (8, 6), (9, 6)] {
+            header.speed = saved;
+            let id = store.write(&header, &body, None).unwrap();
+            assert_eq!(store.read(&id).unwrap().header.speed, restored);
+        }
+        header.speed = 10;
+        assert!(store.write(&header, &body, None).is_err());
+    }
+
+    #[test]
+    fn prior_fork_header_restores_normal_difficulty_and_keeps_starting_cash() {
+        let (mut header, _) = fixture();
+        header.setup.player_multiplier = 3;
+        let mut old = serde_json::to_value(&header).unwrap();
+        old.as_object_mut().unwrap().remove("difficulty");
+        let meta = serde_json::to_vec(&old).unwrap();
+        assert!(decode_header(&meta, VERSION).is_err());
+        let decoded = decode_header(&meta, PRE_DIFFICULTY_FORK_VERSION).unwrap();
+        assert!(matches!(decoded.difficulty, crate::config::Difficulty::Normal));
+        assert_eq!(decoded.setup.player_multiplier, 3);
+    }
+
+    #[test]
+    fn player_multiplier_round_trips_and_legacy_saves_use_one() {
+        let (mut header, body) = fixture();
+        let mut legacy = serde_json::to_value(&header).unwrap();
+        legacy["setup"].as_object_mut().unwrap().remove("player_multiplier");
+        let legacy = serde_json::to_vec(&legacy).unwrap();
+        for version in [PRE_CAMERA_UPSTREAM_VERSION, UPSTREAM_VERSION] {
+            let restored = decode_header(&legacy, version).unwrap();
+            assert_eq!(restored.setup.flags, header.setup.flags);
+            assert_eq!(restored.setup.player_multiplier, 1);
+            assert_eq!(restored.setup.player_credits(), 10_000);
+        }
+
+        let dir = Directory::new();
+        let store = dir.store("yuri");
+        header.setup.player_multiplier = 5;
+        let id = store.write(&header, &body, None).unwrap();
+        let restored = store.read(&id).unwrap().header;
+        assert_eq!(restored.setup.credits, 10_000);
+        assert_eq!(restored.setup.player_credits(), 50_000);
+        assert!(!restored.setup.flags[3]);
+        for invalid in [0, 6, u8::MAX] {
+            header.setup.player_multiplier = invalid;
+            assert!(store.write(&header, &body, None).is_err());
+        }
+    }
+
+    #[test]
+    fn only_pre_camera_journals_may_omit_the_camera_path() {
+        let dir = Directory::new();
+        let store = dir.store("yuri");
+        let (header, body) = fixture();
+        let mut legacy = serde_json::to_value(&body).unwrap();
+        legacy["view"].as_object_mut().unwrap().remove("script_camera");
+        let id = store.write(&header, &legacy, None).unwrap();
+        assert!(store.read(&id).unwrap().decode().is_err());
+
+        let path = store.path(&id).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[8..12].copy_from_slice(&PRE_CAMERA_FORK_VERSION.to_le_bytes());
+        fs::write(path, bytes).unwrap();
+        let (_, restored) = store.read(&id).unwrap().decode().unwrap();
+        assert!(restored.view.script_camera.is_none());
+    }
+
+    #[test]
     fn checksummed_files_still_require_valid_scenario_and_view_parameters() {
         let dir = Directory::new();
         let store = dir.store("yuri");
@@ -386,14 +495,14 @@ mod tests {
     }
 
     #[test]
-    fn prior_journals_remain_on_disk_but_are_not_offered_for_replay() {
+    fn incompatible_journals_remain_on_disk_but_are_not_offered_for_replay() {
         let dir = Directory::new();
         let store = dir.store("yuri");
         let (header, body) = fixture();
         let id = store.write(&header, &body, None).unwrap();
         let path = store.path(&id).unwrap();
         let mut bytes = fs::read(&path).unwrap();
-        for version in [1u32, 2] {
+        for version in [1u32, PRE_CAMERA_UPSTREAM_VERSION, UPSTREAM_VERSION] {
             bytes[8..12].copy_from_slice(&version.to_le_bytes());
             fs::write(&path, &bytes).unwrap();
             assert!(matches!(store.read(&id), Err(err) if err == VERSION_MISMATCH));

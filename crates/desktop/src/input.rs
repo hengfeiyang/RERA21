@@ -542,7 +542,11 @@ impl Input {
             Command::ScatterObject if !self.selected.is_empty() => Some(Request::Scatter { ids:self.selected.clone() }),
             Command::DeployObject => self.issue_deploy_or_unload(units, cargo.as_deref(), deployed.as_deref()),
             Command::AttackMove => {
-                if self.selection_has_mobile(units) {self.mode=Mode::AttackMove;}
+                if self.mode == Mode::AttackMove {
+                    self.cancel();
+                } else if self.selection_has_mobile(units) {
+                    self.mode = Mode::AttackMove;
+                }
                 None
             }
             _ => None,
@@ -984,7 +988,9 @@ impl Input {
             } else {
                 (pose.x, pose.y)
             };
-            if !xs.contains(&x) || !ys.contains(&y) {
+            if !(xs.contains(&x) && ys.contains(&y))
+                && !(world.dropping_infantry(unit) && parachute_intersects(pose, &xs, &ys))
+            {
                 continue;
             }
             let Some(selectable) = world.marquee_candidate(unit) else { continue };
@@ -1274,6 +1280,33 @@ impl Input {
         self.last_select=self.selected.last().copied();
     }
 
+    /// Narrow the current selection without adding off-screen or unselected
+    /// units. A vanished representative invalidates the click.
+    pub(crate) fn filter_selected_type(
+        &mut self,
+        units: &[UnitDto],
+        sample: u32,
+        subtract: bool,
+    ) -> bool {
+        let Some(source) = unit_by_sorted_id(units, sample) else {
+            return false;
+        };
+        if source.hp <= 0 || source.side != SIDE_PLAYER || !self.selected.contains(&sample) {
+            return false;
+        }
+        self.selected.retain(|&id| {
+            unit_by_sorted_id(units, id).is_some_and(|u| {
+                u.hp > 0
+                    && u.side == SIDE_PLAYER
+                    && ((u.kind == source.kind && u.type_id == source.type_id) != subtract)
+            })
+        });
+        self.last_select = self.selected.last().copied();
+        self.inspected = None;
+        self.mode = Mode::Normal;
+        true
+    }
+
     /// True when selection includes at least one living own infantry / vehicle.
     fn selection_has_mobile(&self, units: &[UnitDto]) -> bool {
         self.selected.iter().any(|&id| {
@@ -1327,6 +1360,13 @@ struct WorldView<'a> {
 }
 
 impl<'a> WorldView<'a> {
+    fn dropping_infantry(&self, unit: &UnitDto) -> bool {
+        unit.air_height > 0
+            && unit.kind == KIND_INFANTRY
+            && unit.player_commands()
+            && self.session.is_some_and(|s| s.parachuting(unit.id))
+    }
+
     fn marquee_candidate(&self, unit: &UnitDto) -> Option<bool> {
         match self.session {
             Some(session) => session.marquee_candidate(unit.id),
@@ -1469,14 +1509,42 @@ pub(crate) fn ground_hit_from(
     footprint_hit(pose, px, py, w, h).then_some(PICK_SCORE)
 }
 
+/// Approximate the stock infantry art in logical pixels above the projected
+/// feet. The canopy centre includes the offset within the sprite itself.
+/// The ground shadow and the future landing cell are not part of this hit.
+fn parachute_intersects(
+    pose: &Pose,
+    xs: &std::ops::RangeInclusive<i32>,
+    ys: &std::ops::RangeInclusive<i32>,
+) -> bool {
+    let dx = pose.x.abs_diff(pose.x.clamp(*xs.start(), *xs.end()));
+    let low = pose.y.saturating_sub(*ys.end());
+    let high = pose.y.saturating_sub(*ys.start());
+    let dy = 60_i32.abs_diff(60_i32.clamp(low, high));
+    (dx <= 9 && low <= 24 && high >= -3)
+        || (dx <= 14 && low <= 49 && high >= 25)
+        || (dx <= 26 && dy <= 13 && dx * dx + 4 * dy * dy <= 26 * 26)
+}
+
+pub(crate) fn parachute_hit(pose: &Pose, x: i32, y: i32) -> bool {
+    parachute_intersects(pose, &(x..=x), &(y..=y))
+}
+
 /// Click between presentations. Rank the same displayed geometry as hover.
 fn hit_unit<'a>(px: i32, py: i32, world: &WorldView<'a>, surface: Option<SurfaceCell>) -> Option<&'a UnitDto> {
     let mut best = None;
+    let mut airborne = None;
     for (idx, unit) in world.units.iter().enumerate() {
         if unit.hp <= 0 || unit.sortie || !feet_playable(unit, world) {
             continue;
         }
         let Some(pose) = pose_by_id(world.poses, unit.id) else { continue };
+        if world.dropping_infantry(unit) {
+            if parachute_hit(pose, px, py) && !unit_is_passenger(world.cargo, unit.id) {
+                airborne = Some(unit);
+            }
+            continue;
+        }
         let size = match unit.kind {
             KIND_INFANTRY | KIND_VEHICLE => (1, 1),
             KIND_BASE => foundation_size(unit, world.catalog, world.session),
@@ -1495,7 +1563,7 @@ fn hit_unit<'a>(px: i32, py: i32, world: &WorldView<'a>, surface: Option<Surface
             best = Some(candidate);
         }
     }
-    best.map(|(_, _, idx)| &world.units[idx])
+    airborne.or_else(|| best.map(|(_, _, idx)| &world.units[idx]))
 }
 
 /// Live [`BattleSession::structure_size`] when present; else catalog / type table.
@@ -1564,7 +1632,7 @@ fn unit_is_passenger(cargo: Option<&[CargoDto]>, id: u32) -> bool {
     cargo.iter().any(|c| c.passengers.contains(&id))
 }
 
-fn carrier_has_cargo(cargo: Option<&[CargoDto]>, id: u32) -> bool {
+pub(crate) fn carrier_has_cargo(cargo: Option<&[CargoDto]>, id: u32) -> bool {
     cargo.is_some_and(|entries| {
         entries
             .iter()
@@ -1594,13 +1662,10 @@ fn is_engineer(unit: &UnitDto) -> bool {
 }
 
 pub(crate) fn is_mcv(unit: &UnitDto) -> bool {
-    let tid = unit
-        .type_id
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_uppercase();
-    matches!(tid.as_str(), "MCV" | "AMCV" | "SMCV" | "PCV")
+    let tid = unit.type_id.as_deref().unwrap_or("").trim();
+    ["MCV", "AMCV", "SMCV", "PCV"]
+        .iter()
+        .any(|name| tid.eq_ignore_ascii_case(name))
 }
 
 fn is_brace_capable(unit: &UnitDto, deployed: Option<&[u32]>) -> bool {
@@ -1837,6 +1902,21 @@ mod tests {
         input.down(320, 120);
         assert!(input.up(300, 100, false, false, &st, &poses, Some((7, 5))).is_none());
         assert!(input.selected.is_empty());
+    }
+
+    #[test]
+    fn parachute_picks_body_lines_and_canopy_but_not_landing_cell() {
+        let mut p = pose(10, 795, 472);
+        p.shadow_drop = 129;
+        assert!(parachute_hit(&p, 795, 465));
+        assert!(parachute_hit(&p, 802, 440));
+        assert!(parachute_hit(&p, 775, 412));
+        assert!(!parachute_hit(&p, 821, 461));
+        assert!(!parachute_hit(&p, 795, 601));
+        assert!(parachute_intersects(&p, &(747..=772), &(410..=413)));
+        assert!(parachute_intersects(&p, &(790..=800), &(425..=435)));
+        assert!(!parachute_intersects(&p, &(768..=770), &(399..=402)));
+        assert!(!parachute_intersects(&p, &(770..=820), &(490..=602)));
     }
 
     #[test]
@@ -2532,6 +2612,26 @@ mod tests {
     }
 
     #[test]
+    fn type_filter_preserves_click_order_and_never_extends_selection() {
+        let mut units: Vec<_> = (1..=5)
+            .map(|id| unit(id, SIDE_PLAYER, KIND_VEHICLE, id as i32, 0))
+            .collect();
+        for u in &mut units {
+            u.type_id = Some(if u.id == 2 { "MINER" } else { "TANK" }.to_string());
+        }
+        let mut input = Input::default();
+        input.replace_selection([3, 2, 1]);
+        assert!(!input.filter_selected_type(&units, 5, false));
+        assert!(input.filter_selected_type(&units, 1, false));
+        assert_eq!(input.selected, [3, 1]);
+        input.replace_selection([3, 2, 1]);
+        assert!(input.filter_selected_type(&units, 3, true));
+        assert_eq!(input.selected, [2]);
+        assert!(input.filter_selected_type(&units, 2, true));
+        assert!(input.selected.is_empty());
+    }
+
+    #[test]
     fn attack_move_mode_ground_cancel_and_ctrl_shift() {
         let mut input = Input::default();
         let units = vec![
@@ -2548,6 +2648,11 @@ mod tests {
 
         // Own mobile selected → AttackMove enters Mode::AttackMove.
         input.selected = vec![1];
+        assert!(input.command(Command::AttackMove, &st).is_none());
+        assert_eq!(input.mode, Mode::AttackMove);
+        assert!(input.command(Command::AttackMove, &st).is_none());
+        assert_eq!(input.mode, Mode::Normal);
+        assert_eq!(input.selected, vec![1]);
         assert!(input.command(Command::AttackMove, &st).is_none());
         assert_eq!(input.mode, Mode::AttackMove);
 

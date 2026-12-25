@@ -40,6 +40,17 @@ struct Decision {
     defeated: Vec<u8>,
 }
 
+/// Only the offline desktop opts in. A local wipe can show interim standings
+/// without finalizing the simulation or drawing victory bonuses for both sides.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Spectator {
+    #[default]
+    Disabled,
+    Eligible,
+    Standings,
+    Live,
+}
+
 /// Per-match skirmish settlement state (seat order + sticky defeats + lifecycle).
 pub(super) struct Settlement {
     seats: Vec<SkirmishSeat>,
@@ -48,6 +59,7 @@ pub(super) struct Settlement {
     players: Players,
     savour_ticks: u32,
     decision: Option<Decision>,
+    spectator: Spectator,
 }
 
 impl Default for Settlement {
@@ -69,6 +81,7 @@ impl Settlement {
             players: Players::from_seats(&roster, false, true),
             savour_ticks: 0,
             decision: None,
+            spectator: Spectator::Disabled,
         }
     }
 
@@ -87,6 +100,39 @@ impl Settlement {
 
     pub(super) fn set_savour_delay(&mut self, ticks: u32) {
         self.savour_ticks = ticks;
+    }
+
+    pub(super) fn enable_spectating(&mut self) {
+        if self.spectator == Spectator::Disabled
+            && self.seats.len() >= 3
+            && self
+                .seats
+                .iter()
+                .all(|s| (s.side == SIDE_PLAYER) == (s.cpu == 0))
+            && self.players.seat(SIDE_PLAYER).is_combatant()
+        {
+            self.spectator = Spectator::Eligible;
+        }
+    }
+
+    pub(super) fn interim_standings(&self) -> bool {
+        self.spectator == Spectator::Standings
+    }
+
+    pub(super) fn watching(&self) -> bool {
+        self.spectator == Spectator::Live
+    }
+
+    pub(super) fn set_watching(&mut self, live: bool) -> bool {
+        if self.decision.is_some() {
+            return false;
+        }
+        self.spectator = match (self.spectator, live) {
+            (Spectator::Standings, true) => Spectator::Live,
+            (Spectator::Live, false) => Spectator::Standings,
+            _ => return false,
+        };
+        true
     }
 
     pub(super) fn announcement(&self) -> Option<u8> {
@@ -120,7 +166,7 @@ impl Settlement {
             return;
         }
 
-        if self.decision.is_some() {
+        if self.decision.is_some() || self.interim_standings() {
             return;
         }
 
@@ -390,6 +436,15 @@ impl Settlement {
     fn finish(&mut self, b: &mut Battle) {
         self.collect_scores(b);
         let result = self.decision.take().map_or_else(|| self.end_result(b), |d| d.result);
+        if self.spectator == Spectator::Eligible
+            && self.defeated(SIDE_PLAYER)
+            && !self.players.seat(SIDE_PLAYER).resigned
+            && !self.players.seat(SIDE_PLAYER).dropped
+            && self.hostility_remains(b)
+        {
+            self.spectator = Spectator::Standings;
+            return;
+        }
         b.finish_skirmish(result);
         for seat in &self.seats {
             if !self.defeated(seat.side) {
@@ -399,9 +454,26 @@ impl Settlement {
         }
     }
 
+    pub(super) fn hostility_remains(&self, battle: &Battle) -> bool {
+        let alive = self
+            .seats
+            .iter()
+            .map(|s| s.side)
+            .filter(|&s| !self.defeated(s));
+        for a in alive.clone() {
+            if alive.clone().any(|b| a != b && battle.hostile(a, b)) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Local solo: player defeat ends immediately; also end when no living human
     /// still participates in a hostile pair among undefeated seats.
     fn should_end(&self, b: &Battle) -> bool {
+        if self.watching() {
+            return !self.hostility_remains(b);
+        }
         if self.defeated(SIDE_PLAYER) {
             return true;
         }
@@ -813,7 +885,100 @@ mod tests {
         assert!(!s.defeated(4));
         // Solo rule: player defeat ends even with living ally; dialog result stays 0.
         assert_eq!(b.winner(), Some(SIDE_PLAYER));
+        assert_eq!(
+            s.local_outcome(&b),
+            Some(super::super::SkirmishOutcome::Eliminated)
+        );
         assert!(s.defeated(0));
+    }
+
+    #[test]
+    fn local_wipe_can_pause_then_watch_the_real_winner_without_double_scoring() {
+        use super::super::{BattleResponse, BattleSession, Request, SkirmishOutcome};
+        let mut session = BattleSession::new();
+        let units = vec![
+            u(1, 0, KIND_INFANTRY, 0, 0, 0),
+            u(2, 1, KIND_INFANTRY, 2, 0, 100),
+            u(4, 4, KIND_INFANTRY, 12, 0, 100),
+        ];
+        session.battle = Some(managed(units, &[(0, 1), (1, 1), (4, 0)]));
+        session.settlement = Settlement::new(&[seat(0, 1, 0), seat(1, 1, 2), seat(4, 0, 2)], false);
+        session.settlement.players_mut().add_score(1, 100);
+        session.settlement.players_mut().add_score(4, 60);
+        session.settlement.set_savour_delay(3);
+        session.enable_skirmish_spectating();
+        assert!(!session.set_skirmish_watching(true));
+        session.step(8, &[]);
+        assert!(session.skirmish_can_watch());
+        assert_eq!(
+            session.skirmish_outcome(),
+            Some(SkirmishOutcome::Eliminated)
+        );
+        let before = session.skirmish_results().unwrap();
+        assert!(before.iter().all(|row| !row.won));
+        assert_eq!((before[0].score, before[1].score), (100, 60));
+        session.step(8, &[]);
+        assert_eq!(session.battle.as_ref().unwrap().tick_count(), 3);
+        assert!(session.set_skirmish_watching(true));
+        assert!(session.local_is_observer());
+        assert!(
+            !session.push_action(super::super::actions::PlayerAction::ToggleAlliance {
+                to_side: 4,
+                form: true
+            })
+        );
+        assert!(session.skirmish_results().is_none());
+        assert!(matches!(
+            session.dispatch(Request::Produce { kind: KIND_INFANTRY }),
+            BattleResponse::Error { error } if error == "input_locked"
+        ));
+        session.step(4, &[]);
+        assert!(session.set_skirmish_watching(false));
+        assert_eq!(session.battle.as_ref().unwrap().tick_count(), 7);
+        assert_eq!(session.skirmish_results().unwrap(), before);
+        assert!(session.set_skirmish_watching(true));
+        session
+            .battle
+            .as_mut()
+            .unwrap()
+            .eliminate_skirmish_owner(4, &[]);
+        session.step(8, &[]);
+        session.step(8, &[]);
+        assert_eq!(session.skirmish_outcome(), Some(SkirmishOutcome::Observer));
+        assert!(!session.set_skirmish_watching(false));
+        let after = session.skirmish_results().unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .filter(|r| r.won)
+                .map(|r| r.side)
+                .collect::<Vec<_>>(),
+            [1]
+        );
+        // The victory draw adds 100..=150 points once to the surviving ally.
+        assert!((200..=250).contains(&after[0].score));
+        assert_eq!(after.iter().find(|r| r.side == 4).unwrap().score, 60);
+        session.step(8, &[]);
+        assert_eq!(session.skirmish_results().unwrap(), after);
+    }
+
+    #[test]
+    fn no_spectator_prompt_if_all_survivors_are_allied_or_a_human_is_still_playing() {
+        for (team, cpu) in [(1, 2), (0, 0)] {
+            let seats = [seat(0, 0, 0), seat(1, 1, 2), seat(4, team, cpu)];
+            let mut b = managed(
+                vec![
+                    u(2, 1, KIND_INFANTRY, 2, 0, 100),
+                    u(4, 4, KIND_INFANTRY, 12, 0, 100),
+                ],
+                &[(0, 0), (1, 1), (4, team)],
+            );
+            let mut s = Settlement::new(&seats, false);
+            s.enable_spectating();
+            s.check(&mut b, None, &HashMap::new());
+            assert!(!s.interim_standings());
+            assert_eq!(b.winner(), Some(1));
+        }
     }
 
     #[test]
@@ -1172,6 +1337,10 @@ mod tests {
         s.check(&mut b, Some(&rules), &m);
         assert!(s.defeated(0) && s.defeated(1));
         assert!(b.winner().is_some());
+        assert_eq!(
+            s.local_outcome(&b),
+            Some(super::super::SkirmishOutcome::Stalemate)
+        );
     }
 
     #[test]

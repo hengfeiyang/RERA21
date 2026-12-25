@@ -830,7 +830,7 @@ impl Terrain {
             let cell = &self.cells[idx];
             let art = &self.arts[cell.art];
             let gain = light.at(cell.rx, cell.ry, cell.z, crate::lighting::Mode::Full, 0);
-            c.blit_gain(&art.image, dx, dy, gain);
+            c.blit_terrain(&art.image, dx, dy, gain);
             if let Some(depth) = surface.as_deref_mut() { depth.tile(art, dx, dy, cell.z); }
         }
         if let Some(depth) = surface { depth.finish(); }

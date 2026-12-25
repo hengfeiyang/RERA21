@@ -54,6 +54,14 @@ impl Battle {
     }
 
     fn idle_assault_member(&self, side: u8, id: u32) -> Option<usize> {
+        self.ai_combatant(side, id).filter(|&i| {
+            let agent = &self.agents[i];
+            (agent.order == Order::Idle && agent.maneuver == Maneuver::None)
+                || self.walking_to_post(i)
+        })
+    }
+
+    fn ai_combatant(&self, side: u8, id: u32) -> Option<usize> {
         if self.campaign || self.winner.is_some() || side == SIDE_PLAYER || !self.is_combatant(side)
         {
             return None;
@@ -69,8 +77,6 @@ impl Battle {
             && !agent.hunting
             && agent.garrison_target.is_none()
             && agent.engineer_target.is_none()
-            && ((agent.order == Order::Idle && agent.maneuver == Maneuver::None)
-                || self.walking_to_post(i))
             && !self.in_factory_exit(i)
             && self.unit_mobile(i)
             && self.has_weapon(i)
@@ -85,6 +91,84 @@ impl Battle {
         matches!(agent.order, Order::Move { .. })
             && agent.maneuver == Maneuver::GuardMove
             && self.is_area_watch(i)
+    }
+
+    /// Direct a recruited assault member. Advance toward a known enemy base
+    /// unless the weapon requires an explicit target. Mobile contacts must
+    /// always be local, including for weapons without passive acquisition.
+    pub fn ai_resume_assault(&mut self, side: u8, id: u32, enemy: u8, sight: u16) -> bool {
+        let Some(i) = self.ai_combatant(side, id) else {
+            return false;
+        };
+        if self.agents[i].maneuver != Maneuver::None
+            || !self.skirmish_configured()
+            || !self.hostile(side, enemy)
+        {
+            return false;
+        }
+        let source = self.units[i];
+        let sight = i32::from(self.effective_sight_cells(id, sight));
+        match self.agents[i].order {
+            Order::Idle => {}
+            Order::Attack { target } => {
+                // A slow attacker can otherwise spend an entire match following
+                // a fast miner. Preserve a viable shot, and allow one cell of
+                // slack at the sight boundary to avoid repeated order changes.
+                let Some(t) = self.index_of(target) else {
+                    return false;
+                };
+                let u = self.units[t];
+                let distance = chebyshev(source.x, source.y, u.x, u.y);
+                if u.kind == KIND_BASE
+                    || distance <= sight + 1
+                    || self.in_attack_range(i, t, distance)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let mut best = None;
+        for (t, u) in self.units.iter().enumerate() {
+            if u.hp <= 0 || u.side != enemy || u.in_parasite_limbo() {
+                continue;
+            }
+            let passive = !self.auto_candidate(t);
+            if !self.acquisition_candidate(i, t) {
+                continue;
+            }
+            let (w, h) = self.structure_size(u.id).unwrap_or((1, 1));
+            let nearest_x = source.x.clamp(u.x, u.x + w - 1);
+            let nearest_y = source.y.clamp(u.y, u.y + h - 1);
+            let distance = chebyshev(source.x, source.y, nearest_x, nearest_y);
+            let distant = distance > sight;
+            if (distant && u.kind != KIND_BASE)
+                || !self.auto_target_visible(i, t)
+                || !(self.can_engage_target(i, t) || self.c4_pair(i, t))
+            {
+                continue;
+            }
+            let key = (distant, passive, distance, u.id, t);
+            if best.is_none_or(|prior| key < prior) {
+                best = Some(key);
+            }
+        }
+        let Some((distant, _, _, target, ti)) = best else {
+            return false;
+        };
+        if distant && !self.agents[i].no_passive {
+            let u = self.units[ti];
+            if matches!(self.agents[i].order, Order::Attack { .. }) {
+                self.assign_attack_order(i, Order::Idle);
+            }
+            return self.ai_attack_move_for(side, &[id], u.x, u.y) != 0;
+        }
+        self.order_ids.clear();
+        self.order_ids.push(id);
+        self.cancel_boarding_for_orders();
+        turret::cancel_body_turning(&mut self.agents[i].body);
+        self.assign_explicit_attack(i, target);
+        true
     }
 
     /// A recruited weapon without passive acquisition needs a specific order.
@@ -953,6 +1037,134 @@ mod tests {
             verses: [0; 11],
             secondary: None,
         }
+    }
+
+    #[test]
+    fn explicit_assault_orders_do_not_enable_passive_acquisition() {
+        let mut b = Battle::new(
+            20,
+            6,
+            vec![
+                u(1, SIDE_PLAYER, KIND_BASE, 1, 1),
+                u(2, SIDE_ENEMY, KIND_TANK, 17, 1),
+                u(3, SIDE_PLAYER, KIND_TANK, 9, 1),
+            ],
+            open_map(20, 6),
+        );
+        assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 0), (SIDE_ENEMY, 0)]));
+        b.manage_skirmish_end();
+        assert!(b.configure(2, armed(5, 20, 3)));
+        assert!(b.configure_guard(2, 0, true));
+        assert!(!b.can_ai_attack_move(SIDE_ENEMY, 2));
+        assert_eq!(b.ai_attack_move_for(SIDE_ENEMY, &[2], 3, 1), 0);
+        // A closer but distant mobile unit must not be tracked through fog.
+        assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+        assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+        assert_eq!(b.ai_attack_move_for(SIDE_ENEMY, &[2], 3, 1), 0);
+        assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+        assert!(b.agents[1].no_passive);
+    }
+
+    #[test]
+    fn an_idle_assault_can_finish_a_passive_structure_but_cannot_attack_a_decoy_or_ally() {
+        let mut b = Battle::new(
+            14,
+            4,
+            vec![
+                u(1, SIDE_PLAYER, KIND_BASE, 1, 1),
+                u(2, SIDE_ENEMY, KIND_TANK, 5, 1),
+                u(3, 4, KIND_BASE, 6, 1),
+                u(4, SIDE_PLAYER, KIND_BASE, 5, 2),
+            ],
+            open_map(14, 4),
+        );
+        assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 1), (SIDE_ENEMY, 2), (4, 2)]));
+        b.manage_skirmish_end();
+        b.set_base_ai(true);
+        assert!(b.reserve_structure(1, 3, 2));
+        assert!(b.configure_auto_filter(1, true, true));
+        assert!(b.configure_auto_filter(4, true, false));
+        assert!(b.configure(2, armed(5, 20, 3)));
+        assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, 4, 5));
+        assert!(!b.auto_candidate(b.index_of(1).unwrap()));
+        // Sight reaches the edge of the foundation but not its anchor.
+        assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 2));
+        assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+        assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 2));
+        let hp = b.units[0].hp;
+        for _ in 0..12 {
+            b.tick();
+        }
+        assert!(b.units[0].hp < hp);
+    }
+
+    #[test]
+    fn an_assault_advances_to_a_distant_base_without_tracking_hidden_or_remote_mobiles() {
+        let mut b = Battle::new(
+            20,
+            3,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 9, 0),
+                u(2, SIDE_ENEMY, KIND_TANK, 0, 0),
+                u(3, SIDE_PLAYER, KIND_BASE, 17, 0),
+            ],
+            open_map(20, 3),
+        );
+        assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 1), (SIDE_ENEMY, 2)]));
+        assert!(b.configure(2, armed(4, 20, 3)));
+        assert!(b.configure_abilities(
+            1,
+            crate::battle::UnitAbilityBind {
+                cloakable: true,
+                ..Default::default()
+            }
+        ));
+        b.tick_abilities();
+        assert!(b.is_cloaked(1));
+        assert!(b.configure_auto_filter(3, true, false));
+        assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 10));
+        assert!(b.detection_uncloak(1));
+        assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 5));
+        assert!(b.configure_auto_filter(3, true, true));
+        assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 5));
+        // The occupied anchor is resolved to an adjacent formation cell.
+        let Maneuver::Advance { x, y } = b.agents[1].maneuver else {
+            panic!("expected an advance")
+        };
+        assert_eq!(super::chebyshev(x, y, 17, 0), 1);
+    }
+
+    #[test]
+    fn assault_reconsiders_a_runaway_contact_only_after_it_leaves_sight_and_range() {
+        let mut b = Battle::new(
+            30,
+            4,
+            vec![
+                u(1, SIDE_PLAYER, KIND_TANK, 3, 1),
+                u(2, SIDE_ENEMY, KIND_TANK, 1, 1),
+                u(3, SIDE_PLAYER, KIND_BASE, 18, 1),
+            ],
+            open_map(30, 4),
+        );
+        assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 1), (SIDE_ENEMY, 2)]));
+        assert!(b.configure(2, armed(8, 20, 3)));
+        assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+        assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+        assert!(!b.can_ai_attack_move(SIDE_ENEMY, 2));
+
+        b.units[0].x = 8;
+        b.rebuild_occupancy();
+        assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+        assert_eq!(b.agents[1].order, Order::Attack { target: 1 });
+        b.units[0].x = 27;
+        b.rebuild_occupancy();
+        assert!(b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+        let advance @ Maneuver::Advance { x, y } = b.agents[1].maneuver else {
+            panic!("the attacker should return to the base assault");
+        };
+        assert_eq!(super::chebyshev(x, y, 18, 1), 1);
+        assert!(!b.ai_resume_assault(SIDE_ENEMY, 2, SIDE_PLAYER, 4));
+        assert_eq!(b.agents[1].maneuver, advance);
     }
 
     #[test]

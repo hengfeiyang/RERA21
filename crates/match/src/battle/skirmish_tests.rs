@@ -234,6 +234,33 @@ fn roster_key(units: &[UnitDto]) -> RosterKey {
 }
 
 #[test]
+fn native_player_cash_does_not_scale_computer_budgets_or_rosters() {
+    let mut body = dual_cpu_start(independent_seats(), 10_000);
+    body["localPlayerCredits"] = json!(50_000);
+    let super::Request::Start(mut req) = serde_json::from_value(body.clone()).unwrap() else {
+        panic!("expected a start request")
+    };
+    assert_eq!(req.local_player_credits, None);
+    let mut base = BattleSession::new();
+    let normal = handle(&mut base, &body);
+    assert!(matches!(normal, BattleResponse::State { credits: 10_000, .. }));
+
+    let mut session = BattleSession::new();
+    req.local_player_credits = Some(50_000);
+    let boosted = session.dispatch(super::Request::Start(req));
+    assert!(matches!(boosted, BattleResponse::State { credits: 50_000, .. }));
+    assert_eq!(roster_key(units_of(&normal)), roster_key(units_of(&boosted)));
+    for _ in 0..2 {
+        assert_eq!(session.opponents.len(), 2);
+        for (cpu, reference) in session.opponents.iter().zip(&base.opponents) {
+            assert_eq!(cpu.credits(), reference.credits());
+        }
+        step(&mut base, 1);
+        step(&mut session, 1);
+    }
+}
+
+#[test]
 fn mixed_nations_keep_raw_sides_yards_and_power() {
     let mut session = BattleSession::new();
     let started = handle(&mut session, &dual_cpu_start(independent_seats(), 4_000));

@@ -236,7 +236,7 @@ impl Opponent {
                 self.try_start(rules, tid);
                 return true;
             }
-            return self.expand_technology(rules);
+            return self.expand_technology(b, rules);
         };
         if !self.has_construction_yard(rules) {
             return false;

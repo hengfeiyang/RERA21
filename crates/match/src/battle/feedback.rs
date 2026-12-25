@@ -91,10 +91,17 @@ pub struct PingPulse {
 pub struct SessionFeedback {
     pulses: Vec<FeedbackPulse>,
     pings: Vec<PingPulse>,
+    base_hit: Option<(u32, u32)>,
     last_kind: OrderFeedback,
 }
 
 impl super::BattleSession {
+    /// Local building id and impact tick only. The client can locate even
+    /// a destroyed building in its previous snapshot without seeing the firer.
+    pub fn take_base_hit(&mut self) -> Option<(u32, u32)> {
+        self.feedback.base_hit.take()
+    }
+
     /// End a presentation frame after consuming any wanted audio or map pulses.
     /// Leftovers expire together, even when several logic ticks were batched.
     pub fn finish_feedback_frame(&mut self) {
@@ -114,9 +121,24 @@ impl super::BattleSession {
 }
 
 impl SessionFeedback {
+    pub(super) fn note_base_damage(&mut self, battle: &super::Battle) {
+        use super::{KIND_BASE, SIDE_PLAYER};
+        for &(victim, owner, kind, _, source, damage) in battle.settled_wounds().iter().rev() {
+            if owner == SIDE_PLAYER
+                && kind == KIND_BASE
+                && damage > 0
+                && battle.hostile(owner, source)
+            {
+                self.base_hit = Some((victim, battle.tick_count()));
+                break;
+            }
+        }
+    }
+
     pub fn finish_frame(&mut self) {
         self.pulses.clear();
         self.pings.clear();
+        self.base_hit = None;
     }
 
     pub fn clear(&mut self) {
@@ -188,9 +210,9 @@ impl SessionFeedback {
         core::mem::take(&mut self.pings)
     }
 
-    /// True when no order / ping pulses remain (post-drain or idle).
+    /// True when no pulses remain (post-drain or idle).
     pub fn is_clear(&self) -> bool {
-        self.pulses.is_empty() && self.pings.is_empty()
+        self.pulses.is_empty() && self.pings.is_empty() && self.base_hit.is_none()
     }
 
     pub fn pending_orders(&self) -> &[FeedbackPulse] {
@@ -257,6 +279,60 @@ pub fn feedback_for_effect(effect: &rera21_sim::battle::OrderEffect) -> OrderFee
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_hostile_damage_to_our_building_survives_a_tick_burst() {
+        use rera21_sim::battle::{Battle, KIND_BASE, KIND_INFANTRY, SIDE_ENEMY, SIDE_PLAYER, Unit};
+        let mut b = Battle::new(
+            24,
+            24,
+            vec![
+                Unit {
+                    id: 1,
+                    side: SIDE_PLAYER,
+                    x: 2,
+                    y: 2,
+                    hp: 100,
+                    kind: KIND_BASE,
+                },
+                Unit {
+                    id: 2,
+                    side: SIDE_ENEMY,
+                    x: 21,
+                    y: 19,
+                    hp: 100,
+                    kind: KIND_BASE,
+                },
+                Unit {
+                    id: 3,
+                    side: SIDE_PLAYER,
+                    x: 3,
+                    y: 2,
+                    hp: 100,
+                    kind: KIND_INFANTRY,
+                },
+            ],
+            vec![false; 24 * 24],
+        );
+        assert!(b.set_skirmish_teams(&[(SIDE_PLAYER, 0), (SIDE_ENEMY, 0)]));
+        let mut fb = SessionFeedback::default();
+        b.tick();
+        b.power_damage(1, 7, 0, SIDE_PLAYER, true);
+        b.power_damage(2, 7, 0, SIDE_PLAYER, true);
+        b.power_damage(3, 7, 0, SIDE_ENEMY, true);
+        b.tick();
+        fb.note_base_damage(&b);
+        assert!(fb.is_clear());
+        assert_eq!(b.power_damage(1, 7, 0, SIDE_ENEMY, true), 7);
+        b.tick();
+        fb.note_base_damage(&b);
+        let at = b.tick_count();
+        b.tick();
+        fb.note_base_damage(&b);
+        assert_eq!(fb.base_hit, Some((1, at)));
+        fb.finish_frame();
+        assert!(fb.is_clear());
+    }
 
     #[test]
     fn order_kind_maps_to_baseline_classes() {
