@@ -57,6 +57,7 @@ fn only_interactive_lobbies_inherit_valid_profile_preferences() {
         },
         rows: Setup::default().rows,
         credits: 14_000,
+        player_multiplier: 2,
         unit_count: 3,
         flags: [true; 5],
         speed: 6,
@@ -67,6 +68,7 @@ fn only_interactive_lobbies_inherit_valid_profile_preferences() {
     let cfg = parse(&[]);
     assert_eq!(cfg.setup.rows, saved.rows);
     assert_eq!((cfg.faction, cfg.speed), (1, 6));
+    assert_eq!(cfg.setup.player_multiplier, 2);
     assert_eq!(cfg.campaign_speed, DEFAULT_CAMPAIGN_SPEED);
     let pinned = parse(&["--speed=4", "--faction=0", "--seed=77"]);
     assert_eq!((pinned.speed, pinned.setup.rows[0].country), (4, 0));
@@ -118,6 +120,7 @@ fn resource_switch_reapplies_launch_options_over_the_selected_lobby() {
         },
         rows: Setup::default().rows,
         credits: 7000,
+        player_multiplier: 1,
         unit_count: 3,
         flags: [true; 5],
         speed: 5,

@@ -157,6 +157,25 @@ pub(super) fn entries(base: &Path) -> Result<Vec<Entry>> {
     let path = base.join("sources.json");
     let list = if path.try_exists()? {
         read_json(&path)?
+    } else if cfg!(target_os = "macos")
+        && let Some(old) = std::env::var_os("RERA21_LEGACY_ASSETS").map(PathBuf::from)
+        && old.is_absolute()
+        && old.is_dir()
+    {
+        // Pre-upgrade packs can contain custom maps. Link them in place,
+        // and honor an existing empty source list after the player unlinks.
+        let profile = ProfileId::Ra2;
+        let bytes = profile
+            .required()
+            .iter()
+            .filter_map(|name| fs::metadata(old.join(name)).ok())
+            .map(|m| m.len())
+            .sum();
+        vec![Entry {
+            profile,
+            source: Source::Folder(old),
+            bytes,
+        }]
     } else {
         Vec::new()
     };
@@ -683,7 +702,7 @@ pub(super) fn save_download(mut body: ureq::Body, progress: &Progress) -> Result
     Ok(temp)
 }
 
-/// Local TLS fixture served by tools/test-asset-https.py. The generated
+/// Local TLS fixture served by tools/macos/tests/test_https.py. The generated
 /// CA is scoped to this test client and never enters the system trust store.
 #[cfg(test)]
 #[test]

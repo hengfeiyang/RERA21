@@ -1234,6 +1234,7 @@ impl Menu {
             map,
             rows: cfg.setup.rows.clone(),
             credits: cfg.setup.credits,
+            player_multiplier: cfg.setup.player_multiplier,
             unit_count: cfg.setup.unit_count,
             flags: cfg.setup.flags,
             speed: cfg.speed,

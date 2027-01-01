@@ -10,5 +10,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rera21-assets = { path = "../../crates/assets" }
-zip = { version = "6.0", default-features = false, features = ["deflate-flate2"] }
+rera21-assets = { path = "../../crates/assets", features = ["install"] }
+rera21-profiles = { path = "../../crates/profiles" }

@@ -595,6 +595,7 @@ fn skirmish_reopens_confirmed_map_and_seats_before_or_after_start() {
     assert_eq!(reopened.map, map.name);
 
     click_logic(&mut menu, &mut cfg, &lib, 75, 378); // superweapons
+    click_logic(&mut menu, &mut cfg, &lib, 309, 425); // 3x
     click_logic(&mut menu, &mut cfg, &lib, 558, 298); // fastest
     click_logic(&mut menu, &mut cfg, &lib, 558, 325); // max credits
     click_logic(&mut menu, &mut cfg, &lib, 408, 352); // min units
@@ -618,6 +619,7 @@ fn skirmish_reopens_confirmed_map_and_seats_before_or_after_start() {
     assert!(reopened.setup.assists.disabled());
     assert_ne!(reopened.setup.credits, Setup::default().credits);
     assert_eq!(reopened.setup.credits, cfg.setup.credits);
+    assert_eq!(reopened.setup.player_multiplier, 3);
     assert_ne!(reopened.setup.unit_count, Setup::default().unit_count);
     assert_eq!(reopened.setup.unit_count, cfg.setup.unit_count);
     assert!(reopened.setup.flags[3]);

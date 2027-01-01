@@ -77,6 +77,7 @@ impl LocalPace {
 
     /// Pair turns with paints only when a turn lasts one to two frames.
     /// Slow speeds still allow extra frames for input and interpolation.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn presentation_period(&self, frame: Duration) -> Option<Duration> {
         let period = Duration::from_secs(1) / playback_hz(self.level);
         (frame..frame * 2).contains(&period).then_some(period)

@@ -2029,7 +2029,7 @@ name = "rera21-asset-tool"
 version = "0.0.4"
 dependencies = [
  "rera21-assets",
- "zip",
+ "rera21-profiles",
 ]
 
 [[package]]

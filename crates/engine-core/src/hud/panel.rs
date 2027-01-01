@@ -1435,6 +1435,20 @@ mod tests {
     }
 
     #[test]
+    fn defeat_message_uses_the_eliminated_seat_name() {
+        let mut h = roster([1, 2, 3].into_iter());
+        h.panel.local_name = "Test Pilot".into();
+        h.panel.seats[2].cpu_name = Some("2 Brutal".into());
+        let mut colors = [None; rera21_profiles::seats::SIDE_SLOTS];
+        colors[0] = Some(0);
+        colors[1] = Some(1);
+        colors[4] = Some(2);
+        h.set_seat_colors(colors);
+        assert_eq!(h.defeat_message(4), "2 Brutal has been defeated!");
+        assert_eq!(h.defeat_message(0), "Test Pilot has been defeated!");
+    }
+
+    #[test]
     fn speed_slider_has_six_positions_independent_of_scroll_speed() {
         let mut h = Hud::default();
         let mut speed = 4;

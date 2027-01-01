@@ -1913,10 +1913,10 @@ impl Hud {
             .any(Option::is_some);
         let name = self.skirmish_player_name(side);
         let template = self.panel_text("txt_player_defeated", "%s has been defeated!");
-        // The desktop lobby uses the same localized name for all computers.
-        // Disambiguate them with their lobby slot, including in small games.
+        // A custom CPU label already includes a number in small solo games.
         let multiple_ai = self.seat_colors.iter().skip(1).flatten().nth(1).is_some();
-        if (large || (side != 0 && multiple_ai))
+        if (large
+            || (side != 0 && multiple_ai && name == self.panel_text("gui:aiplayers", "Computer")))
             && let Some(number) = self.lobby_seat_number(side)
         {
             template.replacen("%s", &format!("#{number:03} {name}"), 1)

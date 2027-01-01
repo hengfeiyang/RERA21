@@ -311,7 +311,7 @@ fn outline_is_hollow_one_pixel() {
 fn raised_terrain_keeps_highlight_detail_and_leaves_other_layers_alone() {
     let mut c = Canvas::new();
     let mut ramp = Image::new(256, 1, vec![]);
-    for (i, pixel) in ramp.pixels.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in as_pixels_mut(&mut ramp.pixels).iter_mut().enumerate() {
         pixel.copy_from_slice(&[i as u8, i as u8, i as u8, 255]);
     }
     ramp.index_coverage();

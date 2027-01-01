@@ -51,7 +51,7 @@ pub struct Seat {
 
 pub(crate) const MAX_PLAYER_MULTIPLIER: u8 = 5;
 
-fn default_player_multiplier() -> u8 {
+pub(crate) fn default_player_multiplier() -> u8 {
     1
 }
 
@@ -477,6 +477,7 @@ impl Config {
         {
             self.setup.rows = saved.rows;
             self.setup.credits = saved.credits;
+            self.setup.player_multiplier = saved.player_multiplier;
             self.setup.unit_count = saved.unit_count;
             self.setup.flags = saved.flags;
             self.setup.skirmish_sliders_initialized = true;
@@ -736,10 +737,16 @@ pub(crate) fn parse_with_profile(
     } else {
         None
     };
+    let default = if cfg!(target_os = "macos") && std::env::var_os("RERA21_MAC_LAUNCHER").is_some()
+    {
+        "ra2"
+    } else {
+        DEFAULT_PROFILE
+    };
     let profile = parse_profile(
         requested
             .or_else(|| saved.as_ref().map(|(id, _)| id.name()))
-            .unwrap_or(DEFAULT_PROFILE),
+            .unwrap_or(default),
     )?;
     let mod_id = selected_mod.or_else(|| {
         last.filter(|s| !vanilla && !manage && s.profile.name() == profile)

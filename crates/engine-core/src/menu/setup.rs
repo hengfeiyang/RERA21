@@ -745,9 +745,9 @@ impl Panel {
             return true;
         }
 
-        for i in 0..CHECK_POS.len() {
+        for (i, flag) in cfg.setup.flags.iter_mut().enumerate() {
             if self.host() && contains((x, y), check_rect(i)) {
-                cfg.setup.flags[i] = !cfg.setup.flags[i];
+                *flag = !*flag;
                 return true;
             }
         }

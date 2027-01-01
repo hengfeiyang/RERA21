@@ -1,4 +1,4 @@
-"""Test the shipped data helper and download delegate offline on Apple Silicon."""
+"""Test the shared MIX installer offline on Apple Silicon."""
 from io import BytesIO
 from pathlib import Path
 import stat
@@ -9,7 +9,6 @@ import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
-MAC = ROOT / "tools/macos"
 TOOL = ROOT / "target/aarch64-apple-darwin/release/rera21-asset-tool"
 NAMES = ["language.mix", "multi.mix", "ra2.mix"]
 # Tiny synthetic MIX with one unencrypted record.
@@ -37,15 +36,9 @@ class Assets(unittest.TestCase):
         self.run_helper("install", self.zip, self.dest, success=False)
         self.assertFalse(self.dest.exists())
 
-    def test_download_and_install(self):
+    def test_install(self):
         self.pack(["data/" + n.upper() for n in NAMES] + ["data/other.exe", "__MACOSX/ra2.mix"])
-        test = self.root / "download-test"
-        subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-                        "-mmacosx-version-min=11.0", "-framework", "Foundation", MAC / "AssetDownload.m",
-                        MAC / "tests/AssetDownloadTests.m", "-o", test], check=True)
-        received = self.root / "received"
-        subprocess.run([test, self.zip, received], check=True, timeout=20)
-        self.run_helper("install", received, self.dest)
+        self.run_helper("install", self.zip, self.dest)
         self.assertEqual(sorted(p.name for p in self.dest.iterdir()), NAMES)
         self.run_helper("check", self.dest)
         for name in NAMES:

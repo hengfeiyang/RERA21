@@ -1,5 +1,5 @@
 //! Folder for the settings the player changes in the client. It is separate from the mounted game data.
-use crate::config::{Config, MAX_SPEED, MIN_SPEED, Seat};
+use crate::config::{Config, MAX_PLAYER_MULTIPLIER, MAX_SPEED, MIN_SPEED, Seat};
 use rera21_match::battle::SkirmishAssists;
 #[cfg(not(target_arch = "wasm32"))]
 use std::ffi::OsString;
@@ -48,6 +48,8 @@ pub(crate) struct Skirmish {
     pub map: SkirmishMap,
     pub rows: Vec<Seat>,
     pub credits: u32,
+    #[serde(default = "crate::config::default_player_multiplier")]
+    pub player_multiplier: u8,
     pub unit_count: u32,
     pub flags: [bool; 5],
     pub speed: u32,
@@ -79,6 +81,7 @@ impl Skirmish {
         }
         if saved.map.name.is_empty()
             || !(MIN_SPEED..=MAX_SPEED).contains(&saved.speed)
+            || !(1..=MAX_PLAYER_MULTIPLIER).contains(&saved.player_multiplier)
             || !crate::config::valid_rows(&saved.rows, &cfg.profile, capacity)
         {
             return None;

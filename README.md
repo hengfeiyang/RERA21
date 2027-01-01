@@ -99,7 +99,7 @@ The search skips directory links and limits folder traversal to three levels wit
 
 Campaign captions use `subtitle.txt` for RA2 and `subtitlemd.txt` for Yuri. Keep any loose subtitle files in the game folder. If a movie has no translation for the selected game, it plays without subtitles.
 
-The client remembers the verified local source for offline play. It never saves the download URL. Open **遊戲資源** on the main menu or run with `--manage-assets` to switch sources, verify files or remove an import. Unlinking a folder leaves the original files in place. Imports are stored under `~/.config/rera21/game-data/packs` or `$RERA21_CONFIG_DIR/game-data/packs`.
+The client remembers the verified local source for offline play. It never saves the download URL. Open **遊戲資源** on the main menu or run with `--manage-assets` to switch sources, verify files or remove an import. Unlinking a folder leaves the original files in place. Imports are stored under `~/.config/rera21/game-data/packs` or `$RERA21_CONFIG_DIR/game-data/packs`. See the [storage and import guide](tools/macos/README.md).
 
 Add `--direct` to start a skirmish without the lobby. You can also set `RERA21_ASSETS` instead of passing `--assets`. Keep the rest of your game installation available for maps, art and audio. See the [game profiles](crates/profiles/src/classic.rs) and [asset loader](crates/engine-core/src/library.rs).
 

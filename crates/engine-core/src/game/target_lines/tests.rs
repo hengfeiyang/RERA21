@@ -353,7 +353,11 @@ fn receipt_is_immediate_without_confirming_a_route_and_fades_on_ui_time() {
         start + Duration::from_millis(440),
         true,
     );
-    assert!(t.canvas.pixels.chunks_exact(4).all(|px| px == black));
+    assert!(
+        crate::canvas::as_pixels(&t.canvas.pixels)
+            .iter()
+            .all(|&px| px == black)
+    );
 
     let hidden = FeedbackPulse {
         target: 2,
@@ -362,7 +366,11 @@ fn receipt_is_immediate_without_confirming_a_route_and_fades_on_ui_time() {
     };
     t.lines.acknowledge(start, &[hidden], false);
     t.draw_at(11, &[1], start, true);
-    assert!(t.canvas.pixels.chunks_exact(4).all(|px| px == black));
+    assert!(
+        crate::canvas::as_pixels(&t.canvas.pixels)
+            .iter()
+            .all(|&px| px == black)
+    );
 }
 
 #[test]
